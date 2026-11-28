@@ -1,15 +1,17 @@
-"""Keep the API image (lmqa-gateway:deployed) in step with the git commit, and log which commit built which image.
+"""Keep the API image (lmqa-gateway:deployed) in step with origin/deployed, and log which commit built which image.
 
-    python tools/image_sync.py status   show the git commit and the image's commit (exit 1 if the image is behind)
-    python tools/image_sync.py sync     rebuild and restart the gateway only if the image is behind (--force: always)
+    python tools/image_sync.py status   show origin/deployed and the image's commit (exit 1 if the image is behind)
+    python tools/image_sync.py sync     if behind, build origin/deployed and restart only the gateway (--force: always)
     python tools/image_sync.py commit   print the value to pass as GIT_COMMIT when building (used by `make deploy-up`)
     python tools/image_sync.py record   append the current image to the build log
     python tools/image_sync.py log      show the build log
 
 The commit is stored in the image as the label org.opencontainers.image.revision (infra/docker/service.Dockerfile).
-"Behind" means a file the image copies in differs between that commit and the working tree, or the image has no commit
-label. Commits that touch only the frontend, docs or tests do not rebuild it. The log is data/build-log.jsonl
-(git-ignored, one line per build, local to the machine that built the image).
+Both commands fetch origin first. "Behind" means a file the image copies in differs between the image's commit and the
+latest origin/deployed commit, or the image has no commit label. Commits that touch only the frontend, docs or tests do
+not rebuild it. Local commits and uncommitted changes are ignored: `sync` builds from `git archive origin/deployed`, so
+the image holds exactly what was pushed. The log is data/build-log.jsonl (git-ignored, one line per build, local to the
+machine that built the image).
 """
 
 from __future__ import annotations
@@ -18,6 +20,8 @@ import json
 import os
 import subprocess
 import sys
+import tarfile
+import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -26,6 +30,8 @@ LOG = ROOT / "data" / "build-log.jsonl"
 IMAGE = "lmqa-gateway:deployed"
 SERVICE = "gateway"
 LABEL = "org.opencontainers.image.revision"
+REMOTE, BRANCH = "origin", "deployed"
+UPSTREAM = f"{REMOTE}/{BRANCH}"
 ENV_FILE = ".env.deployed"
 # The paths infra/docker/service.Dockerfile copies into the image (keep in step with it and .dockerignore).
 INPUTS = [
@@ -73,6 +79,21 @@ def build_commit() -> str:
     return head() + ("-dirty" if inputs_dirty() else "")
 
 
+def fetch() -> bool:
+    """Update origin/deployed from GitHub (read-only: nothing is pushed). False when the fetch failed."""
+    p = run(
+        ["git", "fetch", "--quiet", REMOTE, f"+refs/heads/{BRANCH}:refs/remotes/{UPSTREAM}"],
+        check=False,
+    )
+    if p.returncode != 0:
+        print(f"warning: git fetch {REMOTE} {BRANCH} failed: {p.stderr.strip()}", file=sys.stderr)
+    return p.returncode == 0
+
+
+def upstream() -> str:
+    return git("rev-parse", UPSTREAM)
+
+
 def image_info() -> dict[str, str] | None:
     fmt = '{{.Id}}\t{{.Created}}\t{{index .Config.Labels "' + LABEL + '"}}'
     p = run(["docker", "image", "inspect", IMAGE, "--format", fmt], check=False)
@@ -86,8 +107,8 @@ def image_info() -> dict[str, str] | None:
     }
 
 
-def behind(info: dict[str, str] | None) -> str | None:
-    """Why the image is behind, or None when it is current."""
+def behind(info: dict[str, str] | None, target: str) -> str | None:
+    """Why the image is behind commit `target` (origin/deployed), or None when it is current."""
     if info is None:
         return f"image {IMAGE} does not exist"
     commit = info["commit"]
@@ -97,10 +118,11 @@ def behind(info: dict[str, str] | None) -> str | None:
         return f"image was built from uncommitted changes on {commit[:-6][:7]}"
     if run(["git", "cat-file", "-e", f"{commit}^{{commit}}"], check=False).returncode != 0:
         return f"image commit {commit[:7]} is not in this repository"
-    changed = git("diff", "--name-only", commit, "--", *INPUTS).splitlines()
-    if changed:
-        return f"{len(changed)} image file(s) changed since {commit[:7]}"
-    return "uncommitted changes in image files" if inputs_dirty() else None
+    changed = git("diff", "--name-only", commit, target, "--", *INPUTS).splitlines()
+    if not changed:
+        return None
+    files = ", ".join(changed[:3]) + (f" and {len(changed) - 3} more" if len(changed) > 3 else "")
+    return f"image {commit[:7]} differs from {UPSTREAM} {target[:7]} in {files}"
 
 
 def short(c: str) -> str:
@@ -119,13 +141,19 @@ def built_at(info: dict[str, str]) -> str:
 
 
 def cmd_status() -> int:
+    fetch()
+    target = upstream()
     info = image_info()
-    print(f"git HEAD     {short(head())}  {git('log', '-1', '--format=%ci  %s')}")
+    print(f"{UPSTREAM:<16} {short(target)}  {git('log', '-1', '--format=%ci  %s', target)}")
+    ahead, behind_n = git("rev-list", "--left-right", "--count", f"HEAD...{UPSTREAM}").split()
     print(
-        f"image        {short(info['commit']) if info else 'missing'}  built {built_at(info) if info else '-'}"
+        f"{'local HEAD':<16} {short(head())}  ({ahead} unpushed, {behind_n} not pulled; not used for the image)"
     )
-    why = behind(info)
-    print(f"status       {'BEHIND: ' + why if why else 'up to date'}")
+    print(
+        f"{'image':<16} {short(info['commit']) if info else 'missing'}  built {built_at(info) if info else '-'}"
+    )
+    why = behind(info, target)
+    print(f"{'status':<16} {'BEHIND: ' + why if why else 'up to date'}")
     return 1 if why else 0
 
 
@@ -149,18 +177,61 @@ def record(note: str = "") -> None:
     print(f"logged: {short(entry['commit'])} -> {entry['image_id'][7:19]}")
 
 
+def build_upstream(target: str, tag: str = IMAGE) -> int:
+    """Build `tag` from the files of commit `target` only, never from the working tree.
+
+    The commit is exported with `git archive` into a temporary directory, and Compose builds the gateway with that
+    directory as its context (Compose's BuildKit, the same cache as `make deploy-up`; plain `docker build` would fall
+    back to the legacy builder on this server). Runtime settings still come from the compose files in the repo.
+    """
+    with tempfile.TemporaryDirectory(prefix="lmqa-build-") as tmp:
+        src = Path(tmp) / "src"
+        src.mkdir()
+        tar_path = Path(tmp) / "src.tar"
+        run(["git", "archive", "--format=tar", "-o", str(tar_path), target])
+        with tarfile.open(tar_path) as tar:
+            tar.extractall(src, filter="data")
+        override = Path(tmp) / "build.override.json"  # JSON is valid YAML for Compose
+        build = {"context": str(src), "labels": {LABEL: target}, "args": {"GIT_COMMIT": target}}
+        override.write_text(
+            json.dumps({"services": {SERVICE: {"image": tag, "build": build}}}), encoding="utf-8"
+        )
+        env = {**os.environ, "LMQA_ENV_FILE": ENV_FILE}
+        cmd = [
+            sys.executable,
+            "tools/withenv.py",
+            "--",
+            *COMPOSE,
+            "-f",
+            str(override),
+            "build",
+            SERVICE,
+        ]
+        return subprocess.run(cmd, check=False, cwd=ROOT, env=env).returncode  # noqa: S603
+
+
 def cmd_sync(force: bool) -> int:
+    if not fetch():
+        print(f"not syncing: could not fetch {UPSTREAM}", file=sys.stderr)
+        return 1
+    target = upstream()
     info = image_info()
-    why = "forced" if force else behind(info)
+    why = "forced" if force else behind(info, target)
     if not why:
         print(
-            f"{IMAGE} is already built from {short(info['commit']) if info else ''}; nothing to do"
+            f"{IMAGE} ({short(info['commit']) if info else ''}) matches {UPSTREAM} {target[:7]}; nothing to do"
         )
         return 0
-    commit = build_commit()
-    print(f"rebuilding {SERVICE} from {short(commit)} ({why})")
-    env = {**os.environ, "GIT_COMMIT": commit, "LMQA_ENV_FILE": ENV_FILE}
+    print(f"building {SERVICE} from {UPSTREAM} {target[:7]} ({why})")
+    if (rc := build_upstream(target)) != 0:
+        print(
+            "build failed; the running container and the build log were not changed",
+            file=sys.stderr,
+        )
+        return rc
     # --no-deps: only the gateway is recreated; PostgreSQL, Valkey, Qdrant and the rest keep running untouched.
+    # --no-build: use the image just built from origin, not the working tree.
+    env = {**os.environ, "LMQA_ENV_FILE": ENV_FILE}
     cmd = [
         sys.executable,
         "tools/withenv.py",
@@ -168,16 +239,18 @@ def cmd_sync(force: bool) -> int:
         *COMPOSE,
         "up",
         "-d",
-        "--build",
+        "--no-build",
         "--no-deps",
-        "--wait",
-        SERVICE,
     ]
+    cmd += ["--force-recreate", "--wait", SERVICE]
     rc = subprocess.run(cmd, check=False, cwd=ROOT, env=env).returncode  # noqa: S603
     if rc != 0:
-        print("build or start failed; the build log was not updated", file=sys.stderr)
+        print(
+            "the image was built but the gateway did not start healthy; see make deploy-logs",
+            file=sys.stderr,
+        )
         return rc
-    record("sync" + (" --force" if force else ""))
+    record(f"sync {UPSTREAM}" + (" --force" if force else ""))
     return 0
 
 

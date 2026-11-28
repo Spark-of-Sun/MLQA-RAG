@@ -212,7 +212,7 @@ If something fails: `make deploy-logs` on the server, and Workers & Pages → `o
 | Task | How |
 | --- | --- |
 | Ship a change | Commit to `deployed` and push. Cloudflare rebuilds the website. On the server: `make deploy-update` (pull, migrate, rebuild, restart). |
-| Is the API image current? | `make deploy-status` (git commit vs. the commit the image was built from). `make deploy-sync` rebuilds and restarts only the API when it is behind (`FORCE=1` to rebuild anyway). `make deploy-builds` lists every build with its commit (`data/build-log.jsonl`). |
+| Is the API image current? | `make deploy-status` (latest `origin/deployed` commit vs. the commit the image was built from). `make deploy-sync` fetches, and when the image is behind builds exactly the pushed `origin/deployed` commit (`git archive`, so local and uncommitted changes are left out) and restarts only the API (`FORCE=1` to rebuild anyway). `make deploy-builds` lists every build with its commit (`data/build-log.jsonl`). |
 | Status, memory | `make deploy-ps` |
 | Logs | `make deploy-logs` |
 | Stop / start | `make deploy-down` / `make deploy-up` (containers also restart on reboot) |

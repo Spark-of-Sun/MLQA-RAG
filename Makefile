@@ -134,10 +134,10 @@ deploy-up: ## server: build and (re)start the API and the Cloudflare Tunnel, app
 	GIT_COMMIT=$$($(PY) python tools/image_sync.py commit) $(DEPLOY_ENV) $(WITHENV) $(DEPLOY_COMPOSE) --profile tunnel up -d --build --wait
 	$(PY) python tools/image_sync.py record
 
-deploy-status: ## server: which commit the API image was built from, and whether it is behind git
+deploy-status: ## server: which commit the API image was built from, and whether it is behind origin/deployed
 	@$(PY) python tools/image_sync.py status
 
-deploy-sync: ## server: rebuild and restart only the API container if its image is behind git (FORCE=1: always)
+deploy-sync: ## server: if the API image is behind origin/deployed, build that commit and restart the API (FORCE=1: always)
 	$(PY) python tools/image_sync.py sync $(if $(FORCE),--force)
 
 deploy-builds: ## server: log of which commit built which API image (data/build-log.jsonl)
