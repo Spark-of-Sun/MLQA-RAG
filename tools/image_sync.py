@@ -107,11 +107,22 @@ def short(c: str) -> str:
     return (c[:7] + ("-dirty" if c.endswith("-dirty") else "")) if c else "none"
 
 
+def built_at(info: dict[str, str]) -> str:
+    """When this image was built: its build-log entry if there is one. Docker's own Created time is a fallback only,
+    because a rebuild that changes nothing but the commit label keeps the cached layers' older time."""
+    if LOG.is_file():
+        for line in reversed(LOG.read_text(encoding="utf-8").splitlines()):
+            entry = json.loads(line)
+            if entry.get("image_id") == info["id"]:
+                return entry["time"]
+    return info["created"]
+
+
 def cmd_status() -> int:
     info = image_info()
     print(f"git HEAD     {short(head())}  {git('log', '-1', '--format=%ci  %s')}")
     print(
-        f"image        {short(info['commit']) if info else 'missing'}  built {info['created'] if info else '-'}"
+        f"image        {short(info['commit']) if info else 'missing'}  built {built_at(info) if info else '-'}"
     )
     why = behind(info)
     print(f"status       {'BEHIND: ' + why if why else 'up to date'}")
