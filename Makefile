@@ -131,7 +131,17 @@ deploy-setup: ## server, first run: Python deps, secrets into .env.deployed, inf
 deploy-up: ## server: build and (re)start the API and the Cloudflare Tunnel, applying migrations first
 	$(DEPLOY_ENV) $(PY) python tools/deploy_check.py
 	$(DEPLOY_ENV) $(MAKE) up
-	$(DEPLOY_ENV) $(WITHENV) $(DEPLOY_COMPOSE) --profile tunnel up -d --build --wait
+	GIT_COMMIT=$$($(PY) python tools/image_sync.py commit) $(DEPLOY_ENV) $(WITHENV) $(DEPLOY_COMPOSE) --profile tunnel up -d --build --wait
+	$(PY) python tools/image_sync.py record
+
+deploy-status: ## server: which commit the API image was built from, and whether it is behind git
+	@$(PY) python tools/image_sync.py status
+
+deploy-sync: ## server: rebuild and restart only the API container if its image is behind git (FORCE=1: always)
+	$(PY) python tools/image_sync.py sync $(if $(FORCE),--force)
+
+deploy-builds: ## server: log of which commit built which API image (data/build-log.jsonl)
+	@$(PY) python tools/image_sync.py log
 
 deploy-update: ## server: pull the deployed branch, then deploy-up
 	git pull --ff-only origin deployed
@@ -151,5 +161,5 @@ deploy-logs: ## server: follow the API and tunnel logs
 deploy-doctor: ## server: make doctor against .env.deployed
 	$(DEPLOY_ENV) $(PY) python tools/doctor.py
 
-.PHONY: deploy-setup deploy-up deploy-update deploy-down deploy-ps deploy-logs deploy-doctor
+.PHONY: deploy-status deploy-sync deploy-builds deploy-setup deploy-up deploy-update deploy-down deploy-ps deploy-logs deploy-doctor
 .PHONY: help install hooks setup infra-config up up-scan down db db-stop db-reset migrate doctor dev build start corpus load-corpus demo demo-web eval lint format

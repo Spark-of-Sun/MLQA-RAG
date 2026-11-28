@@ -20,6 +20,7 @@ services:
       args:
         SERVICE: gateway
         PORT: "8000"
+        GIT_COMMIT: ${GIT_COMMIT:-unknown}
     image: lmqa-gateway:deployed
     container_name: lmqa-gateway
     # Every setting from .env.deployed; the lines under `environment` replace the host addresses with the

@@ -22,6 +22,7 @@ What changed on this branch:
 | `LMQA_ENV_FILE` picks the settings file (`.env.deployed` on the server) | `libs/lmqa_models/src/lmqa_models/envfile.py` |
 | API and tunnel containers, sized for this server | `compose.deployed.yaml`, `infra/docker/service.Dockerfile`, `.dockerignore` |
 | `make deploy-setup`, `deploy-up`, `deploy-update`, `deploy-ps`, `deploy-logs`, `deploy-doctor`, `deploy-down` | `Makefile`, `tools/deploy_check.py` |
+| `make deploy-status`, `deploy-sync`, `deploy-builds`: which commit built the API image, rebuild it only when behind, build log | `Makefile`, `tools/image_sync.py` |
 | Next.js on Cloudflare Workers (OpenNext), Access service-token headers on calls to the API | `frontend/wrangler.jsonc`, `frontend/open-next.config.ts`, `frontend/src/lib/backend.ts`, `frontend/src/app/api/backend/[...path]/route.ts` |
 | Pack and restore the git-ignored files | `tools/pack-ignored.sh`, `tools/unpack-ignored.sh` |
 
@@ -211,6 +212,7 @@ If something fails: `make deploy-logs` on the server, and Workers & Pages → `o
 | Task | How |
 | --- | --- |
 | Ship a change | Commit to `deployed` and push. Cloudflare rebuilds the website. On the server: `make deploy-update` (pull, migrate, rebuild, restart). |
+| Is the API image current? | `make deploy-status` (git commit vs. the commit the image was built from). `make deploy-sync` rebuilds and restarts only the API when it is behind (`FORCE=1` to rebuild anyway). `make deploy-builds` lists every build with its commit (`data/build-log.jsonl`). |
 | Status, memory | `make deploy-ps` |
 | Logs | `make deploy-logs` |
 | Stop / start | `make deploy-down` / `make deploy-up` (containers also restart on reboot) |

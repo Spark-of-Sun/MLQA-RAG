@@ -29,6 +29,9 @@ COPY --chown=lmqa:lmqa db ./db
 COPY --chown=lmqa:lmqa infra/keyguard ./infra/keyguard
 RUN touch /app/Makefile && install -d -o lmqa -g lmqa /app/data
 ENV PATH="/app/.venv/bin:${PATH}" LMQA_ROOT=/app SERVICE=${SERVICE} PORT=${PORT} PYTHONUNBUFFERED=1
+# Which commit built this image (tools/image_sync.py reads it). Last on purpose: a new commit changes only this layer.
+ARG GIT_COMMIT=unknown
+LABEL org.opencontainers.image.revision="${GIT_COMMIT}"
 USER 10001:10001
 EXPOSE ${PORT}
 CMD ["sh", "-c", "exec uvicorn ${SERVICE}.asgi:app --host 0.0.0.0 --port ${PORT} --proxy-headers --no-server-header"]
