@@ -4,8 +4,8 @@ import { Check, Copy, KeyRound, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 
 import { Alert, Button, Card, Modal } from "@/components/ui";
+import { LocalTime } from "@/components/local-time";
 import { api, errorMessage } from "@/lib/api-client";
-import { formatDay } from "@/lib/format";
 import type { CodeInfo, NewCode } from "@/lib/types";
 
 // The plaintext code is shown once, copied with a button, and cleared from state when the dialog closes
@@ -64,7 +64,7 @@ export function CodePanel({ kind }: { kind: "org" | "admin" }) {
               </div>
               <div>
                 <dt className="inline text-ink-400">Expires </dt>
-                <dd className="inline">{formatDay(info.expires_at)}</dd>
+                <dd className="inline"><LocalTime iso={info.expires_at} format="date" /></dd>
               </div>
               <div>
                 <dt className="inline text-ink-400">Uses </dt>
@@ -115,7 +115,7 @@ function CodeDialog({ code, kind, onClose }: { code: NewCode; kind: "org" | "adm
       </div>
       <p className="mt-3 text-xs text-ink-500">
         The invite link carries the code after “#”, which browsers never send to a server. Valid until{" "}
-        {formatDay(code.expires_at)} for up to {code.max_uses} uses.
+        <LocalTime iso={code.expires_at} format="date" /> for up to {code.max_uses} uses.
       </p>
       <div className="mt-5 flex justify-end">
         <Button variant="secondary" onClick={onClose}>

@@ -157,10 +157,14 @@ begin
     end if;
     if exists (select 1 from pg_roles where rolname = 'svc_reconciler') then
         grant select (id, org_id, workspace_id, document_id, version, visibility, matter_id, tier, owner_id,
-                      embedding_version, text_sha256) on chunks to svc_reconciler;
-        grant select (id, org_id, workspace_id, visibility, matter_id, tier, owner_id, lifecycle, current_version)
+                      embedding_version, embedding_model, text_sha256) on chunks to svc_reconciler;
+        grant select (id, org_id, workspace_id, visibility, matter_id, tier, owner_id, lifecycle, current_version,
+                      status, updated_at)
             on documents to svc_reconciler;
         grant select, update on index_outbox to svc_reconciler;
+        grant select (document_id, version, index_state), update (index_state) on document_versions
+            to svc_reconciler;
+        grant insert on alerts to svc_reconciler;
     end if;
     if exists (select 1 from pg_roles where rolname = 'svc_ops') then
         grant usage on schema ops to svc_ops;
@@ -173,6 +177,36 @@ begin
     if exists (select 1 from pg_roles where rolname = 'ops_metadata_ro') then
         grant usage on schema ops to ops_metadata_ro;
         grant select on ops.operator_access_grants, workspace_usage to ops_metadata_ro;
+    end if;
+end
+$$;
+
+-- ---------------------------------------------------------------------------------------------------------------
+-- Ingestion job queue (db/migrations/0022_ingest_queue.sql, task 9.4, R-30, R-38.1). The request path (lmqa_app,
+-- and svc_ingestion for its own enqueues) may only defer a job inside the document's transaction: insert the job
+-- and its `deferred` event and read back the new id, never the args of other jobs. svc_ingestion's workers run the
+-- queue on a direct connection. app_ingest_slots returns a workspace's slot count only.
+-- ---------------------------------------------------------------------------------------------------------------
+do $$
+begin
+    if to_regclass('public.procrastinate_jobs') is null then
+        return;
+    end if;
+    revoke all on procrastinate_jobs, procrastinate_events, procrastinate_workers, procrastinate_periodic_defers
+        from public;
+    revoke all on sequence procrastinate_jobs_id_seq, procrastinate_events_id_seq,
+        procrastinate_periodic_defers_id_seq from public;
+    grant insert (queue_name, task_name, priority, lock, lock_mode, queueing_lock, args, scheduled_at),
+        select (id) on procrastinate_jobs to lmqa_app;
+    grant insert on procrastinate_events to lmqa_app;
+    grant usage on sequence procrastinate_jobs_id_seq, procrastinate_events_id_seq to lmqa_app;
+    grant execute on function app_ingest_slots(uuid) to lmqa_app;
+    if exists (select 1 from pg_roles where rolname = 'svc_ingestion') then
+        grant select, insert, update, delete on procrastinate_jobs, procrastinate_events, procrastinate_workers,
+            procrastinate_periodic_defers to svc_ingestion;
+        grant usage, select on sequence procrastinate_jobs_id_seq, procrastinate_events_id_seq,
+            procrastinate_periodic_defers_id_seq to svc_ingestion;
+        grant execute on function app_ingest_slots(uuid) to svc_ingestion;
     end if;
 end
 $$;

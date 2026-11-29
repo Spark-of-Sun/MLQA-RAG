@@ -1,6 +1,18 @@
 {
   "components": {
     "schemas": {
+      "AdminDecision": {
+        "description": "Optional body of `POST /v1/org/admins/{id}/approve`: the Super Admin declares the identity owner-linked (R-9).",
+        "properties": {
+          "owner_linked": {
+            "default": false,
+            "title": "Owner Linked",
+            "type": "boolean"
+          }
+        },
+        "title": "AdminDecision",
+        "type": "object"
+      },
       "Ask": {
         "properties": {
           "conversation_id": {
@@ -108,15 +120,39 @@
         "type": "object"
       },
       "CreateOrg": {
+        "description": "R-12.1 / DEV-40: name, deployment type and data region are required; `kind` is the MVP name of\n`deployment_type`. The idempotency key comes from this body or the `Idempotency-Key` header.",
         "properties": {
-          "kind": {
+          "data_region": {
+            "enum": [
+              "us-east-1",
+              "us-west-2",
+              "eu-west-1",
+              "eu-central-1"
+            ],
+            "title": "Data Region",
+            "type": "string"
+          },
+          "deployment_type": {
             "enum": [
               "legal",
               "medical",
               "both"
             ],
-            "title": "Kind",
+            "title": "Deployment Type",
             "type": "string"
+          },
+          "idempotency_key": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 8,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Idempotency Key"
           },
           "name": {
             "maxLength": 200,
@@ -126,7 +162,8 @@
         },
         "required": [
           "name",
-          "kind"
+          "deployment_type",
+          "data_region"
         ],
         "title": "CreateOrg",
         "type": "object"
@@ -376,6 +413,73 @@
           "question"
         ],
         "title": "StreamBody",
+        "type": "object"
+      },
+      "UploadStart": {
+        "description": "Step 1 of the presigned upload (R-41.1): what the browser will PUT. Ingestion picks the content type from the\nfile type and binds the URL to it, the size and the SHA-256.",
+        "properties": {
+          "filename": {
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Filename",
+            "type": "string"
+          },
+          "sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Sha256",
+            "type": "string"
+          },
+          "share_with": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 200,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Share With"
+          },
+          "size": {
+            "exclusiveMinimum": 0.0,
+            "title": "Size",
+            "type": "integer"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "visibility": {
+            "anyOf": [
+              {
+                "maxLength": 20,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Visibility"
+          }
+        },
+        "required": [
+          "filename",
+          "size",
+          "sha256"
+        ],
+        "title": "UploadStart",
         "type": "object"
       },
       "ValidationError": {
@@ -947,6 +1051,46 @@
         "summary": "Upload"
       }
     },
+    "/v1/documents/uploads": {
+      "post": {
+        "operationId": "start_upload_v1_documents_uploads_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UploadStart"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Start Upload V1 Documents Uploads Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Start Upload"
+      }
+    },
     "/v1/documents/{doc_id}": {
       "delete": {
         "operationId": "delete_document_v1_documents__doc_id__delete",
@@ -1018,6 +1162,48 @@
           }
         },
         "summary": "Get Document"
+      }
+    },
+    "/v1/documents/{doc_id}/complete": {
+      "post": {
+        "operationId": "complete_upload_v1_documents__doc_id__complete_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "doc_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Doc Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Complete Upload V1 Documents  Doc Id  Complete Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Complete Upload"
       }
     },
     "/v1/emergency-access": {
@@ -1474,6 +1660,23 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/AdminDecision"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "content": {

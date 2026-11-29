@@ -7,12 +7,13 @@ and (when the M2M app is allowed to) reads of the API and application settings t
 from __future__ import annotations
 
 import sys
-from typing import Any
+from typing import Any, cast
 
 import httpx
 import psycopg
 
 from generation.llm_client import LLMClient, LLMError
+from generation.prompts import PromptRegistryError, load_prompts
 from generation.rerank import LLMReranker
 from lmqa_db import connect_role as connect
 from lmqa_models.envfile import merged_env
@@ -54,6 +55,31 @@ def check_settings(env: dict[str, str]) -> None:
         OK if s.llm_models else FAIL,
         "answer models",
         " -> ".join(s.llm_models) or "LLM_MODEL is not set",
+    )
+    check_llm_orgs(env, s)
+
+
+def check_llm_orgs(env: dict[str, str], s: Settings) -> None:
+    """Per-organization answer providers (R-50.1, DEV-31), the deprecated global chain and the output cap."""
+    for org, cfg in s.llm_orgs:
+        fallbacks = ", ".join(f"{p}:{m}" for p, m in cfg.fallbacks) or "none"
+        report(
+            OK,
+            f"answer provider for {'every other organization' if org == '*' else 'organization ' + org}",
+            f"{cfg.provider}: {' -> '.join(cfg.models) or 'no model'}; cross-provider fallback {fallbacks}; "
+            f"{'own keys' if cfg.keys else 'global keys'}; budget {cfg.budget_tokens or s.context_budget_tokens}",
+        )
+    if (env.get("LLM_FALLBACK_MODELS") or "").strip():
+        star = dict(s.llm_orgs).get("*")
+        chain = "|".join(star.models) if star else ""
+        report(
+            WARN, "LLM_FALLBACK_MODELS", f"deprecated: set LLM_ORG_MODELS=*={chain} and delete it"
+        )
+    report(
+        OK,
+        "output cap",
+        f"{s.output_cap} tokens; prompt counts by "
+        + ("the provider's counter" if s.llm_token_count else "conservative estimate"),
     )
 
 
@@ -218,6 +244,19 @@ def check_auth0(env: dict[str, str]) -> None:
             )
 
 
+def check_prompt_pins(s: Settings) -> None:
+    """Prompt registry digests (R-49.1) and that each answer prompt version pins a configured model."""
+    try:
+        prompts = load_prompts()
+    except PromptRegistryError as exc:
+        report(FAIL, "prompt registry", str(exc))
+        return
+    for name in ("answer", "answer_stream"):
+        usable = [m for m in s.llm_models if m in prompts.pinned(name)]
+        detail = ", ".join(usable) or "no configured model is pinned in prompts/registry.toml"
+        report(OK if usable else FAIL, f"prompt {name} v{prompts.versions[name]} model pin", detail)
+
+
 def check_models() -> None:
     print("\nAnswer models and embeddings")
     s = load_settings()
@@ -229,12 +268,15 @@ def check_models() -> None:
             f"provider {name}",
             "configured" if missing is None else f"set {missing}",
         )
+    check_prompt_pins(s)
     gemini = client.gemini()
     if gemini is not None and gemini.configured:
         try:
             available = set(gemini.list_models())
             planner = s.planner_settings()
-            chain = list(dict.fromkeys([*s.llm_chain, *(planner.llm_chain if planner else [])]))
+            chain: list[tuple[str, str]] = list(
+                dict.fromkeys([*s.llm_chain, *(planner.llm_chain if planner else [])])
+            )
             for p, model in chain:
                 if p == "gemini":
                     listed = model in available
@@ -330,7 +372,9 @@ def check_keys(s: Settings) -> None:
     for row in rows:
         limit = f"/{row['rpd']}" if row["rpd"] else ""
         blocked = (
-            f", skipped for {int(row['blocked_for_s']) // 60} min" if row["blocked_for_s"] else ""
+            f", skipped for {int(cast('float', row['blocked_for_s'])) // 60} min"
+            if row["blocked_for_s"]
+            else ""
         )
         calls = row["calls"]
         outcomes = (

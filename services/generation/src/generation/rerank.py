@@ -15,7 +15,7 @@ from __future__ import annotations
 import logging
 
 from generation.llm_client import LLMClient, LLMError
-from generation.prompts import RERANK_SCHEMA, load_prompts, rerank_user_prompt
+from generation.prompts import RERANK_SCHEMA, load_prompts, pinned_settings, rerank_user_prompt
 from lmqa_models.rag import RerankError
 from lmqa_models.settings import Settings, model_label
 
@@ -33,7 +33,7 @@ class LLMReranker:
     local = False
 
     def __init__(self, settings: Settings) -> None:
-        self.client = LLMClient(settings.reranker_settings())
+        self.client = LLMClient(pinned_settings(settings.reranker_settings(), "rerank"))
 
     @property
     def model(self) -> str:

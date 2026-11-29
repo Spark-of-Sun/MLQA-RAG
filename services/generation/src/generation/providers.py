@@ -175,7 +175,7 @@ class GeminiProvider(Provider):
         config: dict[str, Any] = {
             "responseMimeType": "application/json",
             "responseSchema": schema,
-            "maxOutputTokens": self._s.llm_max_output_tokens,
+            "maxOutputTokens": self._s.output_cap,
         }
         if self._s.llm_temperature is not None:
             config["temperature"] = self._s.llm_temperature
@@ -294,7 +294,7 @@ class OpenAIProvider(Provider):
         }
         # OpenAI's current models want max_completion_tokens; most compatible servers still read max_tokens.
         body["max_completion_tokens" if self.name in {"openai", "groq"} else "max_tokens"] = (
-            self._s.llm_max_output_tokens
+            self._s.output_cap
         )
         if self._s.llm_temperature is not None:
             body["temperature"] = self._s.llm_temperature
@@ -370,7 +370,7 @@ class AnthropicProvider(Provider):
     ) -> Completion:
         body: dict[str, Any] = {
             "model": model,
-            "max_tokens": self._s.llm_max_output_tokens,
+            "max_tokens": self._s.output_cap,
             "system": system,
             "messages": [{"role": "user", "content": user}],
             "tools": [

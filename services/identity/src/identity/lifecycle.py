@@ -24,9 +24,11 @@ from typing import Any
 import lmqa_audit
 from identity.auth0_mgmt import Auth0Error, Auth0Management
 from lmqa_keys import Field, FieldCipher, field_cipher_from_settings
+from lmqa_models.contracts import Machine
 
 ConnFactory = Callable[[], AbstractContextManager[Any]]
 REVOCATION_CHANNEL = "revocation:principal"
+_MEMBERSHIP = Machine.load("membership")
 
 TEMPLATES: dict[str, tuple[str, str]] = {
     "admin_request": (
@@ -260,42 +262,73 @@ def co_owner_set_effect(conn: Any, request: dict[str, Any]) -> None:
     )
 
 
+CASCADE_REASONS = frozenset({"workspace_frozen", "org_frozen"})  # guard `cascade_suspended`
+
+
+def cascade_suspend_tenants(
+    conn: Any, workspace_id: Any, reason: str = "workspace_frozen"
+) -> list[str]:
+    """7.7, R-17.1, the `workspace.freeze` effects `disable_admin_code` and `cascade_suspend_tenants`: disable the
+    workspace's live Admin Code and move every active tenant to `suspended` with `reason` (transition
+    `membership.cascade_suspend`, actor `system`). Each row's trigger bumps principal_version and NOTIFYs
+    `lmqa_revocation`, which revokes access (8.6 step 1). Runs in the caller's transaction, which must carry the
+    system context (`app.actor`, no `app.user_id`): the database refuses the pair for anyone else. Returns the
+    user IDs of the suspended tenants, for the Auth0 mirror after commit."""
+    if reason not in CASCADE_REASONS:
+        raise ValueError(f"unknown cascade reason {reason}")
+    _MEMBERSHIP.check("system", "active", "suspended", {"scope_frozen": True})
+    conn.execute(
+        "update join_codes set state = 'disabled' where workspace_id = %s and state = 'active'",
+        [workspace_id],
+    )
+    rows = conn.execute(
+        "update memberships set status = 'suspended', state_reason = %s where workspace_id = %s"
+        " and role = 'tenant' and status = 'active' returning user_id",
+        [reason, workspace_id],
+    ).fetchall()
+    return [str(r["user_id"]) for r in rows]
+
+
+def restore_cascade_suspended(
+    conn: Any, workspace_id: Any, reasons: frozenset[str] = frozenset({"workspace_frozen"})
+) -> list[str]:
+    """R-17.2, transition `membership.cascade_reactivate` (guard `cascade_suspended`): restore only the tenants a
+    cascade suspended. A tenant the admin suspended (`suspended_by_admin`) stays suspended. Join codes are not
+    touched: a disabled Admin Code stays disabled until the admin rotates it (`IdentityService.generate_code`).
+    Same system-context rule as `cascade_suspend_tenants`. Returns the restored user IDs."""
+    if not reasons <= CASCADE_REASONS:
+        raise ValueError("restore_cascade_suspended restores cascade reasons only")
+    _MEMBERSHIP.check("system", "suspended", "active", {"cascade_suspended": True})
+    rows = conn.execute(
+        "update memberships set status = 'active', state_reason = 'reactivated'"
+        " where workspace_id = %s and role = 'tenant' and status = 'suspended'"
+        " and state_reason = any(%s) returning user_id",
+        [workspace_id, sorted(reasons)],
+    ).fetchall()
+    return [str(r["user_id"]) for r in rows]
+
+
 def freeze_workspace_cascade(conn: Any, workspace_id: str, reason: str = "workspace_frozen") -> int:
-    """7.7: a frozen workspace suspends its active tenants with reason `workspace_frozen` and disables its codes;
-    reactivation (`reactivate_workspace_cascade`) restores only those cascade-suspended tenants."""
+    """7.7: freeze an active workspace as the system actor, then `cascade_suspend_tenants`. Used by the operator
+    hold (`destruction.py`); the Super Admin path is `IdentityService.decide_admin`."""
     conn.execute(
         "update workspaces set status = 'frozen', frozen_at = now(), state_changed_at = now()"
         " where id = %s and status = 'active'",
         [workspace_id],
     )
-    conn.execute(
-        "update join_codes set state = 'disabled' where workspace_id = %s and state = 'active'",
-        [workspace_id],
-    )
-    return conn.execute(
-        "update memberships set status = 'suspended', state_reason = %s where workspace_id = %s"
-        " and role = 'tenant' and status = 'active'",
-        [reason, workspace_id],
-    ).rowcount
+    return len(cascade_suspend_tenants(conn, workspace_id, reason))
 
 
-def reactivate_workspace_cascade(conn: Any, workspace_id: str) -> int:
+def reactivate_workspace_cascade(
+    conn: Any, workspace_id: str, reasons: frozenset[str] = frozenset({"workspace_frozen"})
+) -> int:
+    """Reactivate a frozen workspace as the system actor and `restore_cascade_suspended`; codes stay disabled."""
     conn.execute(
         "update workspaces set status = 'active', frozen_at = null, state_changed_at = now()"
         " where id = %s and status = 'frozen'",
         [workspace_id],
     )
-    conn.execute(
-        "update join_codes set state = 'active' where workspace_id = %s and state = 'disabled'"
-        " and expires_at > now() and revoked_at is null",
-        [workspace_id],
-    )
-    return conn.execute(
-        "update memberships set status = 'active', state_reason = 'reactivated'"
-        " where workspace_id = %s and role = 'tenant' and status = 'suspended'"
-        " and state_reason = 'workspace_frozen'",
-        [workspace_id],
-    ).rowcount
+    return len(restore_cascade_suspended(conn, workspace_id, reasons))
 
 
 def reconcile_auth0_roles(conn_factory: ConnFactory, auth0: Auth0Management) -> list[str]:

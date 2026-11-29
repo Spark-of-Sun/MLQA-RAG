@@ -208,7 +208,15 @@ def main() -> int:  # noqa: C901, PLR0915 - one linear flow; splitting it is a D
         check("first login has no membership", me["membership"] is None, me["user"]["email"])
 
         step("Path A: Alice creates an organization (Super Admin)")
-        r = alice.post("/onboarding/organization", {"name": "Hale & Partners LLP", "kind": "legal"})
+        r = alice.post(
+            "/onboarding/organization",
+            {
+                "name": "Hale & Partners LLP",
+                "kind": "legal",
+                "data_region": "us-east-1",
+                "idempotency_key": f"demo-hale-{uuid.uuid4()}",
+            },
+        )
         check("organization created", r.status_code == 201)
         m = alice.get("/me").json()["membership"]
         check("Alice is an active Super Admin", m["role"] == "super_admin" and m["active"])
@@ -281,7 +289,15 @@ def main() -> int:  # noqa: C901, PLR0915 - one linear flow; splitting it is a D
         )
 
         step("Second organization: Dave creates a hospital, Erin is its admin")
-        dave.post("/onboarding/organization", {"name": "St. Mary's Hospital", "kind": "medical"})
+        dave.post(
+            "/onboarding/organization",
+            {
+                "name": "St. Mary's Hospital",
+                "kind": "medical",
+                "data_region": "us-east-1",
+                "idempotency_key": f"demo-stmary-{uuid.uuid4()}",
+            },
+        )
         erin.post(
             "/onboarding/join-admin",
             {"code": dave.post("/org/code").json()["code"], "workspace_name": "Cardiology"},
@@ -679,7 +695,7 @@ def main() -> int:  # noqa: C901, PLR0915 - one linear flow; splitting it is a D
         ]
         check(
             "Bob's audit shows Carol's private memo without its title",
-            memo_events and all("title" not in e["payload"] for e in memo_events),
+            bool(memo_events) and all("title" not in e["payload"] for e in memo_events),
         )
         probe = bob.get("/audit?q=Rivera%20Logistics%20intake").json()
         check(

@@ -120,18 +120,34 @@ function useFinish() {
   };
 }
 
+const DATA_REGIONS = ["us-east-1", "us-west-2", "eu-west-1", "eu-central-1"] as const;
+
 function CreateOrg() {
   const finish = useFinish();
   const [name, setName] = useState("");
   const [kind, setKind] = useState<"legal" | "medical" | "both">("legal");
+  const [region, setRegion] = useState<(typeof DATA_REGIONS)[number]>("us-east-1");
+  // one key per form: a resubmit after a timeout replays the same saga instead of starting a second one (R-12.5)
+  const [idempotencyKey] = useState(() => crypto.randomUUID());
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [pending, setPending] = useState(false);
   async function submit() {
     setBusy(true);
     setError(null);
     try {
-      await api.post("onboarding/organization", { name, kind });
-      finish();
+      const created = await api.post<{ status: string }>("onboarding/organization", {
+        name,
+        deployment_type: kind,
+        data_region: region,
+        idempotency_key: idempotencyKey,
+      });
+      if (created.status === "active") {
+        finish();
+        return;
+      }
+      setPending(true);
+      setBusy(false);
     } catch (e) {
       setError(errorMessage(e));
       setBusy(false);
@@ -181,7 +197,27 @@ function CreateOrg() {
             ))}
           </div>
         </fieldset>
+        <div>
+          <label htmlFor="org-region" className="text-sm font-medium text-ink-800">
+            Data region
+          </label>
+          <select
+            id="org-region"
+            value={region}
+            onChange={(e) => { setRegion(e.target.value as (typeof DATA_REGIONS)[number]); }}
+            className="mt-1.5 w-full rounded-lg border border-ink-200 px-3 py-2 text-sm outline-none focus:border-brand-400"
+          >
+            {DATA_REGIONS.map((r) => (
+              <option key={r} value={r}>
+                {r}
+              </option>
+            ))}
+          </select>
+        </div>
         {error && <Alert>{error}</Alert>}
+        {pending && (
+          <Alert tone="amber">Your organization is still being set up. Submit again in a minute to check.</Alert>
+        )}
         <Button type="submit" busy={busy} disabled={name.trim().length < 2}>
           Create organization
         </Button>
@@ -296,7 +332,10 @@ function JoinTenant({ prefill }: { prefill: string }) {
   return (
     <Card className="p-6">
       <h1 className="text-xl font-semibold text-ink-950">Join a workspace</h1>
-      <p className="mt-1 text-sm text-ink-500">The workspace admin approves your request before you get access.</p>
+      <p className="mt-1 text-sm text-ink-500">
+        The workspace admin approves your request before you get access, unless the workspace admits people from your
+        email domain automatically.
+      </p>
       {preview ? (
         <div className="mt-6 space-y-4">
           <div className="rounded-xl border border-ink-200 bg-ink-50 p-4">

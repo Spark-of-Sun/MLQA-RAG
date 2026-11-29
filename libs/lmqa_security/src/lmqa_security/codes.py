@@ -10,7 +10,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import secrets
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal
 
 ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
@@ -89,3 +89,41 @@ def matches(pepper: str, kind: Kind, code: str, stored: bytes | None) -> bool:
     """Constant-time comparison; also burns the same work when no row was found."""
     expected = stored if stored is not None else b"\x00" * 32
     return hmac.compare_digest(code_hmac(pepper, kind, code), expected) and stored is not None
+
+
+def lookup_of(raw: str) -> str | None:
+    """The public lookup ID of a submitted string, if its first 8 characters are Crockford Base32 (for the attempt
+    log and the breaker; the secret part is never kept)."""
+    head = normalize(raw)[:LOOKUP_LEN]
+    return head if len(head) == LOOKUP_LEN and all(ch in _INDEX for ch in head) else None
+
+
+class PepperMissingError(LookupError):
+    """The current pepper version has no secret configured. The message names the version, never a value."""
+
+
+@dataclass(frozen=True)
+class Peppers:
+    """Versioned pepper ring (R-16.2). New codes are hashed under `current`; a stored code is verified under the
+    version recorded with it (`join_codes.pepper_id`), so adding `v2` and switching `current` keeps every `v1` code
+    valid until it expires or is rotated. The HMAC input is unchanged from v1: `"<kind>:<code>"`."""
+
+    current: str
+    secrets: tuple[tuple[str, str], ...] = field(repr=False)
+
+    def get(self, version: str) -> str | None:
+        return dict(self.secrets).get(version)
+
+    def hash_new(self, kind: Kind, code: str) -> tuple[str, bytes]:
+        pepper = self.get(self.current)
+        if not pepper:
+            raise PepperMissingError(f"CODE_PEPPER_{self.current.upper()} is not set")
+        return self.current, code_hmac(pepper, kind, code)
+
+    def verify(self, kind: Kind, code: str, version: str | None, stored: bytes | None) -> bool:
+        """Constant-time compare under the stored version. An unknown row or version still computes one HMAC."""
+        pepper = self.get(version) if version else None
+        if pepper is None:
+            matches(self.get(self.current) or "0" * 64, kind, code, None)
+            return False
+        return matches(pepper, kind, code, stored)

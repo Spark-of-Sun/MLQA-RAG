@@ -8,7 +8,20 @@
 #   tenant         member of one workspace
 # A role not listed for a route gets 404, so the route's existence is not revealed. Listed roles whose
 # membership is pending or suspended get 403 `membership_not_active`.
+#
+# Step-up (R-2.5, R-24, design 8.7, DEV-29): a route with `step_up: true` (or, for routes with an `{action}` path
+# parameter, one of `step_up_actions`) runs only when the verified token's `auth_time` is at most `max_age` seconds
+# old and its `<ns>/auth_strength` is at least the caller's role strength below (names: lmqa_auth.strength).
+# Otherwise the Gateway answers 401 with an RFC 9470 challenge carrying the required strength and max_age.
+# Admin "removal" is `suspend` (contracts/state-machines.yaml has no remove action); `reactivate` restores access
+# like `approve`, so it steps up too. Rejecting a pending request grants nothing and needs no step-up.
 version: 1
+step_up:
+  max_age: 300
+  strength:
+    super_admin: webauthn_mfa   # phishing-resistant: passkey or WebAuthn MFA (equal rank)
+    admin: webauthn_mfa
+    tenant: otp_mfa
 routes:
   - { method: GET,    path: /v1/health,                               roles: [public] }
   - { method: GET,    path: /v1/me,                                   roles: [authenticated] }
@@ -27,19 +40,23 @@ routes:
 
   # Super Admin: Manage Admins and the Organization Code
   - { method: GET,    path: /v1/org/admins,                           roles: [super_admin] }
-  - { method: POST,   path: "/v1/org/admins/{membership_id}/{action}", roles: [super_admin] }
+  - { method: POST,   path: "/v1/org/admins/{membership_id}/{action}", roles: [super_admin], step_up_actions: [approve, suspend, reactivate, remove] }
   - { method: GET,    path: /v1/org/code,                             roles: [super_admin] }
-  - { method: POST,   path: /v1/org/code,                             roles: [super_admin] }
+  - { method: POST,   path: /v1/org/code,                             roles: [super_admin], step_up: true }
 
   # Admin: Manage Tenants and the Admin Code
   - { method: GET,    path: /v1/workspace/members,                    roles: [admin] }
-  - { method: POST,   path: "/v1/workspace/members/{membership_id}/{action}", roles: [admin] }
+  - { method: POST,   path: "/v1/workspace/members/{membership_id}/{action}", roles: [admin], step_up_actions: [suspend, remove] }
   - { method: GET,    path: /v1/workspace/code,                       roles: [admin] }
-  - { method: POST,   path: /v1/workspace/code,                       roles: [admin] }
+  - { method: POST,   path: /v1/workspace/code,                       roles: [admin], step_up: true }
 
   # Documents and questions: data plane, no route for the Super Admin (blueprint 5.3)
   - { method: GET,    path: /v1/documents,                            roles: [admin, tenant] }
   - { method: POST,   path: /v1/documents,                            roles: [admin, tenant] }
+  # Two-step presigned upload owned by ingestion (task 9.3, R-41.1, R-41.2, DEV-22). With `object_store` on, the
+  # one-step POST above answers 404 and the Gateway never receives file bytes.
+  - { method: POST,   path: /v1/documents/uploads,                    roles: [admin, tenant], feature: object_store }
+  - { method: POST,   path: "/v1/documents/{doc_id}/complete",        roles: [admin, tenant], feature: object_store }
   - { method: GET,    path: "/v1/documents/{doc_id}",                 roles: [admin, tenant] }
   - { method: DELETE, path: "/v1/documents/{doc_id}",                 roles: [admin, tenant] }
   - { method: POST,   path: /v1/queries,                              roles: [admin, tenant] }

@@ -1,6 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 
 import { APP_BASE_URL, auth0 } from "@/lib/auth0";
+import { buildCsp, newNonce } from "@/lib/csp";
 
 const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
@@ -28,22 +29,13 @@ export async function proxy(request: NextRequest) {
     return authResponse;
   }
 
-  const nonce = Buffer.from(crypto.randomUUID()).toString("base64");
-  const isDev = process.env.NODE_ENV === "development";
-  const https = (process.env.APP_BASE_URL ?? "").startsWith("https://");
-  const csp = [
-    "default-src 'self'",
-    `script-src 'self' 'nonce-${nonce}' 'strict-dynamic'${isDev ? " 'unsafe-eval'" : ""}`,
-    "style-src 'self' 'unsafe-inline'",
-    "img-src 'self' blob: data:",
-    "font-src 'self'",
-    "connect-src 'self'",
-    "object-src 'none'",
-    "base-uri 'self'",
-    "form-action 'self'",
-    "frame-ancestors 'none'",
-    ...(https ? ["upgrade-insecure-requests"] : []),
-  ].join("; ");
+  const nonce = newNonce();
+  const csp = buildCsp({
+    nonce,
+    dev: process.env.NODE_ENV === "development",
+    https: (process.env.APP_BASE_URL ?? "").startsWith("https://"),
+    uploadOrigin: process.env.OBJECT_STORE_PUBLIC_URL ? new URL(process.env.OBJECT_STORE_PUBLIC_URL).origin : undefined,
+  });
 
   const requestHeaders = new Headers(request.headers);
   requestHeaders.set("x-nonce", nonce);
@@ -57,6 +49,6 @@ export async function proxy(request: NextRequest) {
 }
 
 export const config = {
-  // Static icons and logos in public/ skip the proxy: they need no session and no CSP.
-  matcher: ["/((?!_next/static|_next/image|favicon.ico|robots.txt|.*\\.png$).*)"],
+  // Static icons, logos and the Trusted Types policy script in public/ skip the proxy: they need no session and no CSP.
+  matcher: ["/((?!_next/static|_next/image|favicon.ico|robots.txt|trusted-types\\.js|.*\\.png$).*)"],
 };

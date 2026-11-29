@@ -17,6 +17,13 @@ class Membership:
     workspace_id: str | None
     workspace_name: str | None
     workspace_status: str | None
+    # R-9.2: the workspace's active admin is the organization owner's second identity (disclosed to tenants).
+    owner_linked_admin: bool = False
+    # What the caller can see (`memberships.scope_hash`, `scope_version`, maintained by triggers, 16.2) and the
+    # revocation counter; they key the answer cache (R-37.2). '' means no scope event has happened yet.
+    scope_hash: str = ""
+    scope_version: int = 0
+    principal_version: int = 0
 
     @property
     def active(self) -> bool:

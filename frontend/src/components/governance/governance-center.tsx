@@ -4,8 +4,8 @@ import { Scale } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 
 import { Alert, Button, EmptyState, PageHeader, Spinner, StatusBadge } from "@/components/ui";
+import { LocalTime } from "@/components/local-time";
 import { api, errorMessage } from "@/lib/api-client";
-import { formatDate } from "@/lib/format";
 
 interface RequestRow {
   id: string;
@@ -73,8 +73,8 @@ export function GovernanceCenter({ title }: { title: string }) {
                   <div className="text-xs text-ink-500">{r.target_type} {r.target_id}</div></td>
                 <td>{r.reason_code.replaceAll("_", " ")}</td>
                 <td className="tabular-nums">{r.approvals} of {r.approvals_required}</td>
-                <td>{r.wait_until ? formatDate(r.wait_until) : "—"}</td>
-                <td>{formatDate(r.expires_at)}</td>
+                <td><LocalTime iso={r.wait_until} /></td>
+                <td><LocalTime iso={r.expires_at} /></td>
                 <td><StatusBadge status={r.state} /></td>
                 <td className="space-x-1 text-right whitespace-nowrap">
                   {r.state === "requested" && <>

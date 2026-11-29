@@ -1,7 +1,8 @@
 """Provider-agnostic LLM client with a fallback chain (blueprint 11.8).
 
-The chain is `LLM_PROVIDER` + `LLM_MODEL` first, then `LLM_FALLBACK_MODELS`; a fallback entry is a model of the same
-provider, or `provider:model` for another one (for example `groq:llama-3.3-70b-versatile`). A model that is busy
+The chain comes from one organization's settings (`Settings.for_org`, R-50.1): its provider's models in order
+(`LLM_ORG_MODELS`), then only the cross-provider fallbacks that organization configured (`LLM_ORG_FALLBACKS`,
+DEV-31); there is no global fallback chain. A model that is busy
 (429/503), times out, is not available, or whose provider rejects the key is skipped for a while, so one failing
 model does not stall every request. Providers whose key is not set are left out of the chain.
 
@@ -111,12 +112,15 @@ class LLMClient:
         used = {kid: self._quota.used_today(kid, model) for kid, _ in keys}
         return sorted(keys, key=lambda k: used[k[0]])  # stable: configured order breaks ties
 
-    def generate_json(self, *, system: str, user: str, schema: dict[str, Any]) -> Completion:  # noqa: C901, PLR0912, PLR0915 - one linear flow; splitting it is a DEV-33 follow-up
+    def generate_json(  # noqa: C901, PLR0912, PLR0915 - one linear flow; splitting it is a DEV-33 follow-up
+        self, *, system: str, user: str, schema: dict[str, Any], tokens: int | None = None
+    ) -> Completion:
+        """`tokens`: the prompt's counted size (generation.tokens), for the local quota count; else estimated."""
         if not self.configured:
             raise LLMError(
                 f"No answer model is configured: set {', '.join(self.missing()) or 'LLM_PROVIDER'}"
             )
-        estimate = (len(system) + len(user)) // 4
+        estimate = tokens if tokens is not None else (len(system) + len(user)) // 4
         failures: dict[tuple[str, str], _Transient] = {}
         for attempt in range(2):
             # Second pass: only models that were momentarily busy, after a short pause.
@@ -204,8 +208,8 @@ class LLMClient:
         if failures and all(f.daily_quota for f in failures.values()):
             raise LLMError(
                 "The daily quota is used up for every configured model and key (it resets at midnight Pacific "
-                "time). Add a key from another project to GEMINI_API_KEYS, enable billing, or add a model or "
-                "provider to LLM_FALLBACK_MODELS."
+                "time). Add a key from another project to GEMINI_API_KEYS, enable billing, or add a model to the "
+                "organization's LLM_ORG_MODELS."
             )
         detail = "; ".join(f"{model_label(*e)}: {f}" for e, f in failures.items())
         raise LLMError(

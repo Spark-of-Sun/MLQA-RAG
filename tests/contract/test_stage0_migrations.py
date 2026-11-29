@@ -44,7 +44,10 @@ def test_each_revision_only_executes_its_sql_file() -> None:
         upgrade = next(
             n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "upgrade"
         )
-        assert ast.unparse(upgrade.body) == "op.execute(sql_file(revision))", rev.revision
+        assert (
+            ast.unparse(ast.Module(body=upgrade.body, type_ignores=[]))
+            == "op.execute(sql_file(revision))"
+        ), rev.revision
         assert (SQL_DIR / f"{rev.revision}.sql").is_file()
 
 

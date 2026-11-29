@@ -164,6 +164,17 @@ class Auth0Management:
     def delete_organization(self, org_id: str) -> None:
         self._call("DELETE", f"/organizations/{org_id}", ok=(200, 204, 404))
 
+    # --- SSO connections (8.9, R-26) ------------------------------------------------------------------------
+
+    def enable_sso_connection(self, org_id: str, connection_id: str) -> None:
+        """Enable a customer identity provider on the Auth0 Organization with automatic membership off (R-26.1):
+        SSO users still onboard with a code and wait for approval. Membership mirroring stays in `IdentityService`."""
+        self._call(
+            "POST",
+            f"/organizations/{org_id}/enabled_connections",
+            json={"connection_id": connection_id, "assign_membership_on_login": False},
+        )
+
     def add_member(self, org_id: str, user_sub: str) -> None:
         self._call("POST", f"/organizations/{org_id}/members", json={"members": [user_sub]})
 
@@ -231,3 +242,12 @@ def config_from_env(env: dict[str, str]) -> Auth0Config | None:
         if (v := env.get(f"AUTH0_ROLE_ID_{r.upper()}"))
     )
     return Auth0Config(domain, cid, secret, env.get("AUTH0_CONNECTION_ID"), roles)
+
+
+def management_from_env(env: dict[str, str]) -> Auth0Management | None:
+    """The Management API client, only with AUTH0_ORGANIZATIONS=on and M2M credentials set (feature
+    `auth0_organizations`, DEV-10). Off, the saga skips its Auth0 steps."""
+    if (env.get("AUTH0_ORGANIZATIONS") or "off").strip().lower() != "on":
+        return None
+    cfg = config_from_env(env)
+    return Auth0Management(cfg) if cfg else None

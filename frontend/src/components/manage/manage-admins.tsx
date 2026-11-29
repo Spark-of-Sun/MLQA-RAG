@@ -5,8 +5,8 @@ import { useCallback, useEffect, useState } from "react";
 
 import { CodePanel } from "@/components/manage/code-panel";
 import { Alert, Button, Card, ConfirmButton, EmptyState, PageHeader, Spinner, StatusBadge } from "@/components/ui";
+import { LocalTime } from "@/components/local-time";
 import { api, errorMessage } from "@/lib/api-client";
-import { timeAgo } from "@/lib/format";
 import type { AdminRow } from "@/lib/types";
 
 /** `usage` is the frozen `usage_counts` feature (DEV-21): while it is off the gateway sends no counts. */
@@ -26,10 +26,10 @@ export function ManageAdmins({ orgName, usage }: { orgName: string; usage: boole
     void load();
   }, [load]);
 
-  async function act(id: string, action: string) {
+  async function act(id: string, action: string, body?: { owner_linked: boolean }) {
     setError(null);
     try {
-      await api.post(`org/admins/${id}/${action}`);
+      await api.post(`org/admins/${id}/${action}`, body);
       await load();
     } catch (e) {
       setError(errorMessage(e));
@@ -96,7 +96,7 @@ export function ManageAdmins({ orgName, usage }: { orgName: string; usage: boole
                       </td>
                       {usage && <td className="px-3 py-3 text-right tabular-nums text-ink-700">{r.documents ?? 0}</td>}
                       {usage && <td className="px-3 py-3 text-right tabular-nums text-ink-700">{r.queries_30d ?? 0}</td>}
-                      <td className="px-3 py-3 text-xs text-ink-500">{timeAgo(r.last_seen_at)}</td>
+                      <td className="px-3 py-3 text-xs text-ink-500"><LocalTime iso={r.last_seen_at} format="ago" empty="never" /></td>
                       <td className="px-5 py-3">
                         <div className="flex justify-end gap-2">
                           {r.status === "pending" && (
@@ -104,6 +104,10 @@ export function ManageAdmins({ orgName, usage }: { orgName: string; usage: boole
                               <Button className="px-2.5 py-1.5 text-xs" onClick={() => act(r.id, "approve")}>
                                 Approve
                               </Button>
+                              <ConfirmButton
+                                label="Approve as owner-linked"
+                                onConfirm={() => act(r.id, "approve", { owner_linked: true })}
+                              />
                               <ConfirmButton label="Reject" onConfirm={() => act(r.id, "reject")} />
                             </>
                           )}
@@ -112,6 +116,9 @@ export function ManageAdmins({ orgName, usage }: { orgName: string; usage: boole
                             <Button variant="secondary" className="px-2.5 py-1.5 text-xs" onClick={() => act(r.id, "reactivate")}>
                               Reactivate
                             </Button>
+                          )}
+                          {(r.status === "active" || r.status === "suspended") && (
+                            <ConfirmButton label="Remove" onConfirm={() => act(r.id, "remove")} />
                           )}
                         </div>
                       </td>
@@ -124,6 +131,8 @@ export function ManageAdmins({ orgName, usage }: { orgName: string; usage: boole
         </Card>
         <p className="text-xs text-ink-500">
           Suspending an admin freezes their workspace at once: the admin and its members lose access on their next request.
+          Removing an admin ends their membership for good; the workspace stays frozen for a successor. Approve as
+          owner-linked only for the organization owner&apos;s own second identity: its members are told.
         </p>
       </div>
     </div>

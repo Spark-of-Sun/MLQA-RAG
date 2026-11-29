@@ -24,6 +24,7 @@ from typing import Any
 import psycopg
 
 import lmqa_audit
+from ingestion.jobs import JobQueue
 from ingestion.parsers import ParseError, detect_type
 from ingestion.pipeline import Ingestor
 from lmqa_db import Claims, Database, Scope
@@ -95,19 +96,24 @@ def open_document(keys: FieldCipher, conn: Any, row: dict[str, Any]) -> dict[str
 
 
 class DocumentService:
-    def __init__(
+    def __init__(  # noqa: PLR0913 - the service's collaborators, injected
         self,
         settings: Settings,
         db: Database,
         store: ObjectStore,
         ingestor: Ingestor,
         keys: FieldCipher,
+        *,
+        queue: JobQueue | None = None,
     ) -> None:
         self._s = settings
         self._db = db
         self._store = store
         self._ingestor = ingestor
         self._keys = keys
+        self._queue = (
+            queue  # set: jobs go to the Procrastinate worker (`ingest_queue`); else the thread pool
+        )
 
     def _shape(
         self, rows: list[dict[str, Any]], shares: dict[str, list[str]], p: Principal
@@ -266,8 +272,8 @@ class DocumentService:
                 doc_scope = (m.org_id, m.workspace_id, doc_id)
                 row = scope.execute(
                     "insert into documents (id, org_id, workspace_id, owner_id, title_ct, filename_ct, file_type,"  # noqa: S608 - COLUMNS is a module constant; values bound
-                    " size_bytes, sha256, object_key, visibility)"
-                    " values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
+                    " size_bytes, sha256, object_key, visibility, lifecycle)"
+                    " values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
                     f" returning {COLUMNS}",
                     [
                         doc_id,
@@ -285,6 +291,9 @@ class DocumentService:
                         digest,
                         key,
                         vis,
+                        # The bytes are already stored, so the row starts past `uploading` (task 9.3 adds the
+                        # presigned step). Without screening the MVP row is `indexed` from the start, as before.
+                        "scanning" if feature_enabled("malware_scan_ocr") else "indexed",
                     ],
                 ).fetchone()
                 assert row is not None
@@ -312,13 +321,26 @@ class DocumentService:
                         "shared_with": recipients,
                     },
                 )
+                if self._queue is not None:
+                    # R-30.2: the job row commits or rolls back with the document row.
+                    self._queue.defer(
+                        scope,
+                        org_id=m.org_id,
+                        workspace_id=m.workspace_id,
+                        owner_id=p.user_id,
+                        document_id=doc_id,
+                        visibility=vis,
+                    )
         except psycopg.errors.InsufficientPrivilege as exc:
             self._store.delete(key)
             raise Forbidden("You are not allowed to add or share this document.") from exc
         except BaseException:
             self._store.delete(key)
             raise
-        self._ingestor.submit(doc_id)
+        if self._queue is None:
+            self._ingestor.submit(
+                doc_id
+            )  # after commit; the queue path deferred inside the transaction
         return self._shape([row], {doc_id: recipients}, p)[0]
 
     def delete(self, p: Principal, doc_id: str) -> None:
@@ -346,3 +368,195 @@ class DocumentService:
                 },
             )
         self._store.delete(row["object_key"])
+
+    # --- two-step presigned upload (task 9.3, R-41.1, R-41.2, DEV-22; flag `object_store`) ----------------------
+
+    def start_upload(  # noqa: PLR0913, PLR0917 - the declared file plus the MVP sharing fields
+        self,
+        p: Principal,
+        filename: str,
+        size: int,
+        sha256: str,
+        visibility: str | None,
+        title: str | None = None,
+        share_with: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """Step 1: check the request, create the row in `uploading` and return a presigned PUT into quarantine bound
+        to the size, content type and SHA-256. A refused request stores nothing."""
+        from ingestion.parsers import FILE_TYPES
+
+        m = p.membership
+        assert m is not None and m.workspace_id is not None
+        if size <= 0:
+            raise BadRequest("The file is empty.")
+        if size > self._s.upload_max_mb * 1024 * 1024:
+            raise TooLarge(f"Files are limited to {self._s.upload_max_mb} MB.")
+        if not re.fullmatch(r"[0-9a-f]{64}", sha256):
+            raise BadRequest("The file checksum must be a lowercase hex SHA-256.")
+        vis = upload_visibility(m.role, visibility, share_with or [])
+        recipients = self._resolve_recipients(p, vis, share_with or [])
+        ext = "." + filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
+        kind = FILE_TYPES.get(ext)
+        if kind is None:
+            raise BadRequest("Unsupported file type. Upload PDF, DOCX, HTML, XML, TXT or MD.")
+        clean_title = (
+            " ".join((title or title_from_filename(filename)).split())[:200] or "Untitled document"
+        )
+        doc_id = str(uuid.uuid4())
+        key = ObjectStore.key(m.org_id, m.workspace_id, doc_id, kind)
+        # Signing stores nothing, so it runs before the row exists.
+        presigned = self._store.presign_upload(
+            key, size=size, content_type=CONTENT_TYPES[kind], sha256_hex=sha256
+        )
+        try:
+            with self._db.scoped(p.user_id) as scope:
+                self._keys.new_document(scope, m.org_id, m.workspace_id, doc_id)
+                doc_scope = (m.org_id, m.workspace_id, doc_id)
+                row = scope.execute(
+                    "insert into documents (id, org_id, workspace_id, owner_id, title_ct, filename_ct, file_type,"  # noqa: S608 - COLUMNS is a module constant; values bound
+                    " size_bytes, sha256, object_key, visibility, lifecycle)"
+                    " values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'uploading')"
+                    f" returning {COLUMNS}",
+                    [
+                        doc_id,
+                        m.org_id,
+                        m.workspace_id,
+                        p.user_id,
+                        self._keys.seal(
+                            scope, Field.document("document.title", *doc_scope), clean_title
+                        ),
+                        self._keys.seal(
+                            scope, Field.document("document.filename", *doc_scope), filename[-255:]
+                        ),
+                        kind,
+                        size,
+                        sha256,
+                        key,
+                        vis,
+                    ],
+                ).fetchone()
+                assert row is not None
+                row = open_document(self._keys, scope, row)
+                if recipients:
+                    with scope.cursor() as cur:
+                        cur.executemany(
+                            "insert into document_shares (org_id, workspace_id, document_id, owner_id, user_id)"
+                            " values (%s, %s, %s, %s, %s)",
+                            [(m.org_id, m.workspace_id, doc_id, p.user_id, u) for u in recipients],
+                        )
+        except psycopg.errors.InsufficientPrivilege as exc:  # tier ceiling or share target (RLS)
+            raise Forbidden("You are not allowed to add or share this document.") from exc
+        return {
+            "document": self._shape([row], {doc_id: recipients}, p)[0],
+            "upload": {
+                "method": "PUT",
+                "url": presigned.url,
+                "headers": presigned.headers,
+                "expires_in": presigned.expires_in,
+            },
+        }
+
+    def complete_upload(self, p: Principal, doc_id: str) -> dict[str, Any]:
+        """Step 2: the object exists and matches its declared size, SHA-256 and type; then `uploading -> scanning`,
+        the `document.uploaded` event, and the job. A mismatch deletes the object and fails the document."""
+        from ingestion.lifecycle import advance
+        from lmqa_models.errors import Conflict
+        from lmqa_objectstore import EXTENSIONS
+        from lmqa_objectstore.s3 import ObjectNotFoundError, ObjectStoreError
+
+        claims = Claims(user_id=uuid.UUID(p.user_id))
+        with self._db.as_service("ingestion", claims) as conn:
+            row = conn.execute(
+                "select id, org_id, workspace_id, file_type, size_bytes, sha256, object_key, visibility,"
+                " lifecycle, status from documents where id = %s and owner_id = %s",
+                [doc_id, p.user_id],
+            ).fetchone()
+        if row is None or row["status"] != "processing":
+            raise NotFound("Upload not found.")
+        if row["lifecycle"] != "uploading":
+            return self.get(p, doc_id)  # already completed: the call is idempotent
+        try:
+            data = self._store.verify_upload(
+                row["object_key"], size=row["size_bytes"], sha256_hex=row["sha256"]
+            )
+            detect_type(f"upload{EXTENSIONS[row['file_type']]}", data)
+        except ObjectNotFoundError as exc:
+            raise Conflict("The file has not been uploaded yet.") from exc
+        except (ObjectStoreError, ParseError) as exc:
+            self._fail_upload(row, "checksum" if isinstance(exc, ObjectStoreError) else "type")
+            raise BadRequest(UPLOAD_MISMATCH) from exc
+        with self._db.as_service("ingestion", claims) as conn:
+            moved = advance(conn, doc_id, "uploading", "scanning")
+            if moved:
+                lmqa_audit.append(
+                    conn,
+                    org_id=row["org_id"],
+                    workspace_id=row["workspace_id"],
+                    actor_id=p.user_id,
+                    action="document.uploaded",
+                    target_type="document",
+                    target_id=doc_id,
+                    payload={
+                        "type": row["file_type"],
+                        "bytes": row["size_bytes"],
+                        "sha256": row["sha256"],
+                        "visibility": row["visibility"],
+                        "shared_with": shares_of(conn, [doc_id]).get(doc_id, []),
+                    },
+                )
+                if self._queue is not None:
+                    # R-30.2: the job row commits or rolls back with the lifecycle move.
+                    self._queue.defer(
+                        conn,
+                        org_id=str(row["org_id"]),
+                        workspace_id=str(row["workspace_id"]),
+                        owner_id=p.user_id,
+                        document_id=doc_id,
+                        visibility=row["visibility"],
+                    )
+        if moved and self._queue is None:
+            # After commit; a crash before this is picked up by resume_pending (status `processing`).
+            self._ingestor.submit(doc_id)
+        return self.get(p, doc_id)
+
+    def _fail_upload(self, row: dict[str, Any], reason: str) -> None:
+        from ingestion.lifecycle import advance
+
+        doc_id = str(row["id"])
+        self._store.delete(row["object_key"])
+        owner = self._owner_claims(doc_id)
+        with self._db.as_service("ingestion", owner) as conn:
+            if advance(conn, doc_id, "uploading", "failed"):
+                conn.execute(
+                    "update documents set status = 'failed', error = %s, updated_at = now()"
+                    " where id = %s and status = 'processing'",
+                    [UPLOAD_MISMATCH, doc_id],
+                )
+                lmqa_audit.append(
+                    conn,
+                    org_id=row["org_id"],
+                    workspace_id=row["workspace_id"],
+                    actor_id=str(owner.user_id),
+                    action="document.failed",
+                    target_type="document",
+                    target_id=doc_id,
+                    payload={"reason": f"upload_{reason}"},
+                )
+
+    def _owner_claims(self, doc_id: str) -> Claims:
+        with self._db.as_service("ingestion", Claims(actor="ingestion:upload")) as conn:
+            r = conn.execute("select app_ingest_principal(%s) as owner", [doc_id]).fetchone()
+        if not r or not r["owner"]:
+            raise NotFound("Upload not found.")
+        return Claims(user_id=r["owner"])
+
+
+# The content type each presigned PUT is bound to, from the file type (never from the client).
+CONTENT_TYPES = {
+    "pdf": "application/pdf",
+    "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "html": "text/html",
+    "xml": "application/xml",
+    "txt": "text/plain",
+}
+UPLOAD_MISMATCH = "The uploaded file does not match what was declared, so it was deleted."

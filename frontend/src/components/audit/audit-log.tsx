@@ -5,9 +5,9 @@ import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { Alert, Badge, Button, Card, EmptyState, PageHeader, Spinner } from "@/components/ui";
+import { LocalTime } from "@/components/local-time";
 import { api, errorMessage } from "@/lib/api-client";
 import { EMPTY_FILTERS, type AuditFilters } from "@/lib/audit-filters";
-import { formatDate } from "@/lib/format";
 import type { AdminRow, AuditEvent, ChainCheck, MemberRow, Role } from "@/lib/types";
 
 const LABELS: Record<string, string> = {
@@ -20,12 +20,15 @@ const LABELS: Record<string, string> = {
   "admin.reject": "Admin rejected",
   "admin.suspend": "Admin suspended",
   "admin.reactivate": "Admin reactivated",
+  "admin.remove": "Admin removed",
   "admin.request_withdrawn": "Admin request withdrawn",
   "tenant.join_requested": "Member requested to join",
   "tenant.approve": "Member approved",
   "tenant.reject": "Member rejected",
   "tenant.suspend": "Member suspended",
   "tenant.reactivate": "Member reactivated",
+  "tenant.remove": "Member removed",
+  "tenant.auto_approved": "Member approved by join policy",
   "tenant.request_withdrawn": "Member request withdrawn",
   "profile.updated": "Profile updated",
   "document.uploaded": "Document uploaded",
@@ -67,6 +70,10 @@ const SECTIONS: Record<Role, Section[]> = {
 };
 
 const PAGE = 50;
+
+// Each view reads one hash chain: Super Admins the organization's, admins and members their workspace's. Events are
+// numbered by their position in that chain (`seq`); `id` is a database key shared by every organization.
+const CHAIN: Record<Role, string> = { super_admin: "organization", admin: "workspace", tenant: "workspace" };
 
 function categoryOf(role: Role, action: string): Section | undefined {
   return SECTIONS[role].find((s) => s.prefixes?.some((p) => action.startsWith(p)));
@@ -352,7 +359,7 @@ export function AuditLog({ role, initial, chats }: { role: Role; initial: AuditF
                     ) : (
                       <ChevronRight className="mt-0.5 size-4 shrink-0 text-ink-400" aria-hidden />
                     )}
-                    <span className="w-36 shrink-0 text-xs text-ink-500">{formatDate(e.created_at)}</span>
+                    <LocalTime iso={e.created_at} className="w-36 shrink-0 text-xs text-ink-500" />
                     <div className="min-w-0 flex-1">
                       <p className="flex flex-wrap items-center gap-2 text-sm font-medium text-ink-900">
                         {LABELS[e.action] ?? e.action}
@@ -363,15 +370,18 @@ export function AuditLog({ role, initial, chats }: { role: Role; initial: AuditF
                         {summary(e) ? ` · ${summary(e)}` : ""}
                       </p>
                     </div>
-                    <code className="hidden shrink-0 text-[11px] text-ink-400 sm:block" title={e.hash}>
-                      #{e.id} {e.hash.slice(0, 10)}
+                    <code
+                      className="hidden shrink-0 text-[11px] text-ink-400 sm:block"
+                      title={`Event ${e.seq} in the ${CHAIN[role]} hash chain\n${e.hash}`}
+                    >
+                      #{e.seq} {e.hash.slice(0, 10)}
                     </code>
                   </button>
                   {expanded && (
                     <dl className="mx-5 mb-3 grid grid-cols-[8rem_1fr] gap-x-3 gap-y-1 rounded-lg bg-ink-50 px-4 py-3 text-xs">
                       <dt className="text-ink-500">Event</dt>
                       <dd className="font-mono text-ink-800">
-                        #{e.id} {e.action}
+                        #{e.seq} in the {CHAIN[role]} chain · {e.action}
                       </dd>
                       <dt className="text-ink-500">By</dt>
                       <dd className="text-ink-800">

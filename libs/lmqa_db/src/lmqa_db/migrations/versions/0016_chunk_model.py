@@ -1,0 +1,24 @@
+"""Execute db/migrations/0016_chunk_model.sql: 11.2 chunk kinds, source spans and overlap (DEV-25).
+
+Revision ID: 0016_chunk_model
+Revises: 0015_audit_chains
+"""
+
+from __future__ import annotations
+
+from alembic import op
+
+from lmqa_db.migrations import sql_file
+
+revision = "0016_chunk_model"
+down_revision: str | None = "0015_audit_chains"
+branch_labels = None
+depends_on = None
+
+
+def upgrade() -> None:
+    op.execute(sql_file(revision))
+
+
+def downgrade() -> None:
+    raise NotImplementedError("forward-only: restore from backup (blueprint 18)")

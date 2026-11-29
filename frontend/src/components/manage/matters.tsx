@@ -4,8 +4,8 @@ import { Briefcase, ShieldOff } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 
 import { Alert, Button, Card, EmptyState, Modal, PageHeader, Spinner } from "@/components/ui";
+import { LocalTime } from "@/components/local-time";
 import { api, errorMessage } from "@/lib/api-client";
-import { formatDate } from "@/lib/format";
 import type { MemberRow } from "@/lib/types";
 
 interface MatterRow {
@@ -147,7 +147,7 @@ export function Matters() {
                 <td>{r.kind}</td>
                 <td className="tabular-nums">{r.grants}</td>
                 <td className="tabular-nums">{r.walls > 0 ? <span className="inline-flex items-center gap-1"><ShieldOff className="h-3.5 w-3.5" aria-hidden />{r.walls}</span> : 0}</td>
-                <td>{formatDate(r.created_at)}</td>
+                <td><LocalTime iso={r.created_at} /></td>
                 <td className="text-right"><Button variant="secondary" onClick={() => { setOpen(r); }}>Manage</Button></td>
               </tr>
             ))}

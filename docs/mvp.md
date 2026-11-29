@@ -55,8 +55,10 @@ output where the server supports it, otherwise JSON mode with the schema in the 
 output goes through the same citation validator, so a weaker model produces more removed sentences or refusals,
 never unverified ones. Embeddings stay on Gemini (`GEMINI_EMBEDDING_MODEL`, 768 dimensions).
 
-`LLM_MODEL` is tried first, then `LLM_FALLBACK_MODELS` in order; an entry is a model of the same provider or
-`provider:model`. A model that is busy (429/503), times out, is not available, or whose provider rejects the key is
+Each organization's models are tried in order: its `LLM_ORG_MODELS` entry, else the `*` entry (all models of one
+provider). A model of another provider is tried only when that organization lists it in `LLM_ORG_FALLBACKS`
+(DEV-31). The global `LLM_FALLBACK_MODELS` is deprecated: it is still read as the `*` entry, same-provider models
+only, with a warning. A model that is busy (429/503), times out, is not available, or whose provider rejects the key is
 skipped for a while (two minutes; an hour for a rejected key or a used-up quota). Entries whose key is not set are
 left out. The model that produced each answer, prefixed with its provider unless it is Gemini, is shown in the
 verification details and recorded in the audit event.

@@ -144,7 +144,7 @@ class AuditService:
                 where += " and e.id < %s"
                 args.append(before)
             rows = conn.execute(
-                "select e.id, e.created_at, e.action, e.target_type, e.target_id, e.meta as payload,"  # noqa: S608 - WHERE fragments are fixed SQL from _scope/_title_visible; values bound
+                "select e.id, e.seq, e.created_at, e.action, e.target_type, e.target_id, e.meta as payload,"  # noqa: S608 - WHERE fragments are fixed SQL from _scope/_title_visible; values bound
                 f" e.hash, e.prev_hash, e.actor_id, u.email_ct, u.name_ct, {visible} as title_visible"
                 " from audit_events e left join users u on u.id = e.actor_id"
                 f" where {where} order by e.id desc limit %s",
@@ -187,6 +187,9 @@ class AuditService:
             payload["shared_with"] = [u for u in payload["shared_with"] if u == p.user_id]
         return {
             "id": r["id"],
+            # Position in the event's own hash chain (the organization's or one workspace's), 1, 2, ...; `id` is
+            # global across organizations.
+            "seq": r["seq"],
             "created_at": r["created_at"].isoformat(),
             "action": r["action"],
             "target_type": r["target_type"],

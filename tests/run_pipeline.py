@@ -60,7 +60,8 @@ os.environ.update(TEST_CONFIG)
 RETRIES = 2  # a question that hits a provider error (503, timeout) is retried after a pause, then recorded as error
 RETRY_PAUSE_S = 30
 
-from citation_validator import apply_entailment, build_result, entailment_claims, validate  # noqa: E402
+from citation_validator import build_result, validate  # noqa: E402
+from gateway.entailment import v6_judge  # noqa: E402
 from generation import GenerationService, LLMError  # noqa: E402
 from lmqa_db import Claims, Database  # noqa: E402
 from lmqa_keys import field_cipher_from_settings  # noqa: E402
@@ -137,10 +138,21 @@ _SECTION_BODY_UNIVERSE: set[str] = (
 
 
 # ------------------------------------------------------------------------------------------------- one question
+_NLI: list[Any] = []
+
+
+def _nli(settings: Any) -> Any:
+    """V6 judge as the gateway selects it (pinned NLI, or LLM entailment while the feature is off), built once."""
+    if not _NLI:
+        _NLI.append(v6_judge(settings))
+    return _NLI[0]
+
+
 def run_one(
     generation: GenerationService, retrieval: Any, principal: Principal, settings: Any, q: dict
 ) -> dict:
     out: dict[str, Any] = {"id": q["id"], "question": q["question"]}
+    nli = _nli(settings)
     t_start = time.monotonic()
     ledger: dict[str, Any] = {}
     try:
@@ -198,12 +210,7 @@ def run_one(
                     ],
                 }
                 ledger = {s.alias: s for s in draft.sources}
-                answerable, verdicts = validate(
-                    draft.data, ledger, entailment=settings.verify_entailment
-                )
-                if settings.verify_entailment:
-                    check = generation.entailment(entailment_claims(verdicts), ledger)
-                    apply_entailment(verdicts, check.verdicts)
+                answerable, verdicts = validate(draft.data, ledger, nli)
                 out["verifier"] = {
                     "removed": [
                         {"text": v.text, "aliases": v.aliases, "reason": v.first_failure}

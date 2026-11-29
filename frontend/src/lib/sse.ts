@@ -1,71 +1,52 @@
-// A text/event-stream parser that is correct at every byte boundary (blueprint 17.3, G8.4): bytes are decoded with
-// a streaming TextDecoder (a multi-byte character split across reads is held back), lines may end in \n, \r\n or
-// \r, a \r\n split across two reads is not taken for two line ends, and an event is dispatched only at its blank
-// line. Comments (": keep-alive") are ignored. Pure functions, unit-tested with Vitest.
+// text/event-stream parsing (blueprint 17.3, G8.4, Q-17, R-82.5) through `eventsource-parser`, a buffered parser that
+// is correct at every chunk boundary: lines may end in \n, \r\n or \r, a \r\n split across two reads is one line end,
+// and an event is dispatched only at its blank line. Bytes are decoded here with a streaming TextDecoder, so a
+// multi-byte character split across reads is held back until it is complete. Comments (": keep-alive") are ignored.
+// An event that has not reached its blank line when the stream ends is discarded, as the SSE standard says.
+import { createParser, type EventSourceParser } from "eventsource-parser";
 
 export interface SseEvent {
+  /** The `id` field of this event, or `null` when the event had none. */
   id: string | null;
   event: string;
   data: string;
 }
 
 export class SseParser {
-  private decoder = new TextDecoder("utf-8");
-  private buffer = "";
-  private pendingCr = false;
-  private data: string[] = [];
-  private event = "";
-  private id: string | null = null;
+  private readonly decoder = new TextDecoder("utf-8");
+  private readonly parser: EventSourceParser;
+  private pending: SseEvent[] = [];
+  /** The last `id` the stream set (persists across events), for a Last-Event-ID resume. */
   lastEventId: string | null = null;
+  /** The last valid `retry` value in milliseconds, or `null` when the stream sent none. */
+  retry: number | null = null;
+
+  constructor() {
+    this.parser = createParser({
+      onEvent: (message) => {
+        this.pending.push({ id: message.id ?? null, event: message.event ?? "message", data: message.data });
+      },
+      onId: (id) => {
+        this.lastEventId = id;
+      },
+      onRetry: (ms) => {
+        this.retry = ms;
+      },
+    });
+  }
 
   feed(chunk: Uint8Array): SseEvent[] {
     return this.text(this.decoder.decode(chunk, { stream: true }));
   }
 
   end(): SseEvent[] {
-    const out = this.text(this.decoder.decode());
-    return out;
+    return this.text(this.decoder.decode());
   }
 
   private text(input: string): SseEvent[] {
-    let s = input;
-    if (this.pendingCr && s.startsWith("\n")) s = s.slice(1);
-    this.pendingCr = false;
-    this.buffer += s;
-    const out: SseEvent[] = [];
-    for (;;) {
-      const m = /\r\n|\r|\n/.exec(this.buffer);
-      if (!m) break;
-      if (m[0] === "\r" && m.index === this.buffer.length - 1) {
-        // a lone \r at the end may be the first half of \r\n: decide on the next read
-        this.pendingCr = true;
-      }
-      const line = this.buffer.slice(0, m.index);
-      this.buffer = this.buffer.slice(m.index + m[0].length);
-      const ev = this.line(line);
-      if (ev) out.push(ev);
-    }
+    if (input) this.parser.feed(input);
+    const out = this.pending;
+    this.pending = [];
     return out;
-  }
-
-  private line(line: string): SseEvent | null {
-    if (line === "") {
-      if (this.data.length === 0 && !this.event) return null;
-      const ev = { id: this.id, event: this.event || "message", data: this.data.join("\n") };
-      if (this.id !== null) this.lastEventId = this.id;
-      this.data = [];
-      this.event = "";
-      this.id = null;
-      return ev;
-    }
-    if (line.startsWith(":")) return null;
-    const colon = line.indexOf(":");
-    const field = colon === -1 ? line : line.slice(0, colon);
-    let value = colon === -1 ? "" : line.slice(colon + 1);
-    if (value.startsWith(" ")) value = value.slice(1);
-    if (field === "data") this.data.push(value);
-    else if (field === "event") this.event = value;
-    else if (field === "id" && !value.includes("\0")) this.id = value;
-    return null;
   }
 }

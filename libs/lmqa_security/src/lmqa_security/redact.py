@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import logging
 import re
+import time
 from collections.abc import Callable, Mapping
 from typing import Any
 
@@ -102,6 +103,7 @@ _PAIR = re.compile(
     rf"""(?ix)
     (?<![A-Za-z0-9_])(["']?(?:{_KEYS})["']?)   # key, optionally quoted
     (\s*[:=]\s*)                                # separator
+    (?!\[REDACTED\])                            # already masked: keeps redact_text idempotent
     ("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s,;&}}\]\)]+)   # value: quoted string or bare word
     """
 )
@@ -142,13 +144,35 @@ _STANDARD = frozenset(logging.LogRecord("", 0, "", 0, "", None, None).__dict__) 
 }
 
 
+def _redact_args(record: logging.LogRecord) -> bool:
+    """Redact tuple arguments in place, keeping the shape that formatters such as uvicorn's `AccessFormatter`
+    unpack. Return False (record untouched) when the record must be collapsed to its redacted message instead."""
+    args = record.args
+    if not isinstance(args, tuple) or not args:
+        return False
+    safe = tuple(redact_text(a) if isinstance(a, str) else redact_value(a) for a in args)
+    try:
+        formatted = str(record.msg) % safe
+    except Exception:
+        return False
+    # A secret can still appear once formatted: in the format string itself, in an object's `str()`, or split
+    # across the format string and an argument (`"token=%s"`). Keep the args only if the result is already clean.
+    if redact_text(formatted) != formatted:
+        return False
+    record.args = safe
+    return True
+
+
 def redact(record: logging.LogRecord) -> logging.LogRecord:
     """Redact one record in place and return it: message, arguments, exception text and `extra` fields."""
     try:
         message = record.getMessage()
     except Exception:  # a bad format string must not lose the record
-        message = f"{record.msg!s} {record.args!r}"
-    record.msg, record.args = redact_text(message), None
+        message, kept = f"{record.msg!s} {record.args!r}", False
+    else:
+        kept = _redact_args(record)
+    if not kept:  # dict args, no args, bad format string, or args that only formatting would expose
+        record.msg, record.args = redact_text(message), None
     if record.exc_info and not record.exc_text:
         record.exc_text = logging.Formatter().formatException(record.exc_info)
     if record.exc_text:
@@ -174,10 +198,16 @@ def install() -> None:
     logging.setLogRecordFactory(factory)
 
 
-def configure_logging(level: int | str = logging.INFO, fmt: str | None = None) -> None:
-    """The shared logging setup for every service entry point: basic configuration plus redaction."""
+def configure_logging(
+    level: int | str = logging.INFO, fmt: str | None = None, datefmt: str | None = None
+) -> None:
+    """The shared logging setup for every service entry point: basic configuration plus redaction.
+
+    Log timestamps are UTC (`%(asctime)s` uses `time.gmtime`), whatever the host's zone.
+    """
     install()
+    logging.Formatter.converter = time.gmtime
     if fmt is None:
         logging.basicConfig(level=level)
     else:
-        logging.basicConfig(level=level, format=fmt)
+        logging.basicConfig(level=level, format=fmt, datefmt=datefmt)

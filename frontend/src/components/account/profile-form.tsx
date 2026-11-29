@@ -5,8 +5,9 @@ import { useRouter } from "next/navigation";
 import { useEffect, useState, type FormEvent } from "react";
 
 import { Alert, Button, Card, PageHeader, Spinner } from "@/components/ui";
+import { LocalTime } from "@/components/local-time";
 import { api, errorMessage } from "@/lib/api-client";
-import { formatDate, ROLE_LABEL } from "@/lib/format";
+import { ROLE_LABEL } from "@/lib/format";
 import type { Profile, Role } from "@/lib/types";
 
 const FIELDS = [
@@ -112,7 +113,13 @@ export function ProfileForm({ role }: { role: Role }) {
               {saved && <Alert tone="green">Profile saved.</Alert>}
               <div className="flex items-center justify-between gap-3">
                 <p className="text-xs text-ink-500">
-                  {profile.profile_updated_at ? `Last updated ${formatDate(profile.profile_updated_at)}` : "Not edited yet."}
+                  {profile.profile_updated_at ? (
+                    <>
+                      Last updated <LocalTime iso={profile.profile_updated_at} />
+                    </>
+                  ) : (
+                    "Not edited yet."
+                  )}
                 </p>
                 <Button type="submit" busy={busy} disabled={!dirty}>
                   <Save className="size-4" aria-hidden /> Save changes
@@ -134,9 +141,9 @@ export function ProfileForm({ role }: { role: Role }) {
                 </>
               )}
               <dt className="text-ink-500">Requested</dt>
-              <dd className="text-ink-900">{formatDate(profile.joined_at)}</dd>
+              <dd className="text-ink-900"><LocalTime iso={profile.joined_at} /></dd>
               <dt className="text-ink-500">Approved</dt>
-              <dd className="text-ink-900">{formatDate(profile.approved_at)}</dd>
+              <dd className="text-ink-900"><LocalTime iso={profile.approved_at} /></dd>
             </dl>
           </Card>
         </div>

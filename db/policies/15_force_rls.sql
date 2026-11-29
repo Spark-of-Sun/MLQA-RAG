@@ -134,6 +134,12 @@ begin
         execute 'create policy reconciler_meta on documents for select to svc_reconciler using (true)';
         execute 'drop policy if exists reconciler_outbox on index_outbox';
         execute 'create policy reconciler_outbox on index_outbox for all to svc_reconciler using (true) with check (true)';
+        -- The indexer and the reconciler (task 9.10) mark versions in_sync and raise their own alerts.
+        execute 'drop policy if exists reconciler_versions on document_versions';
+        execute 'create policy reconciler_versions on document_versions for all to svc_reconciler using (true) with check (true)';
+        execute 'drop policy if exists reconciler_alerts on alerts';
+        execute 'create policy reconciler_alerts on alerts for insert to svc_reconciler with check ('
+                'rule in (''outbox_lag'', ''vector_scope_corrected''))';
     end if;
     if exists (select 1 from pg_roles where rolname = 'svc_ops') then
         execute 'drop policy if exists ops_all on ops.operator_accounts';

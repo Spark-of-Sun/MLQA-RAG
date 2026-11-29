@@ -46,19 +46,23 @@ class Document:
 @dataclass
 class World:
     now: datetime
-    walls: set[tuple[str, str]] = field(default_factory=set)  # (user, matter), live and effective
+    walls: set[tuple[str, str]] = field(
+        default_factory=set[tuple[str, str]]
+    )  # (user, matter), live and effective
     grants: dict[tuple[str, str], tuple[int, datetime | None]] = field(
-        default_factory=dict
+        default_factory=dict[tuple[str, str], tuple[int, datetime | None]]
     )  # (user, matter) -> (max_tier, expiry or None)
     emergency: dict[tuple[str, str], tuple[int, datetime]] = field(
-        default_factory=dict
+        default_factory=dict[tuple[str, str], tuple[int, datetime]]
     )  # (user, matter) -> (tier cap, expiry) for exceptions in state `active`
-    break_glass: dict[str, datetime] = field(default_factory=dict)  # admin -> session expiry
+    break_glass: dict[str, datetime] = field(
+        default_factory=dict[str, datetime]
+    )  # admin -> session expiry
     admin_can_read_private: dict[str, bool] = field(
-        default_factory=dict
+        default_factory=dict[str, bool]
     )  # workspace -> flag (default false)
     emergency_enabled: dict[str, bool] = field(
-        default_factory=dict
+        default_factory=dict[str, bool]
     )  # workspace -> `emergency_access` flag
     principals: tuple[Principal, ...] = ()  # populated by strategies.worlds()
     documents: tuple[Document, ...] = ()  # populated by strategies.worlds()

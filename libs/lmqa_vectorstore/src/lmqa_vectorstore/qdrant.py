@@ -22,6 +22,7 @@ superset) and RLS removes the rest (G5.9).
 
 from __future__ import annotations
 
+import time
 import uuid
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
@@ -32,8 +33,18 @@ from qdrant_client import QdrantClient, models
 COLLECTION = "lmqa_chunks"
 DENSE = "dense"
 SPARSE = "sparse"
-INLINE_MATTERS = 256
+# Payload fields that decide who may see a point; PostgreSQL is their authority (R-36).
+SCOPE_FIELDS = frozenset({"visibility", "matter_id", "tier", "owner_id"})
+INLINE_MATTERS = 256  # above this many grants the grant clause is dropped (R-35.6)
+OVERFETCH_CANDIDATES = 500  # first fetch on the over-fetch path (R-35.6)
+OVERFETCH_CAP = 2000  # widening stops here; assumed, the design names no number (pending Q-07)
+EMERGENCY_TIER_CEILING = 3  # an emergency exception never reaches tier 4 (R-5.4)
+CONTENT_ROLES = frozenset({"admin", "tenant"})
 _NAMESPACE = uuid.UUID("6f0e3b9a-6e2d-4c34-9a5e-6c1b6a2d7f10")
+
+
+class NoFilter(ValueError):
+    """No filter can be built for this principal; retrieval answers 403 and runs no search (R-35.3)."""
 
 
 def point_id(chunk_id: str, version: int) -> str:
@@ -52,7 +63,29 @@ class VectorScope:
     walled_matters: frozenset[str] = frozenset()
     grants: tuple[tuple[str, int], ...] = ()  # (matter, max tier)
     emergency: tuple[tuple[str, int], ...] = ()  # (matter, tier cap <= 3)
-    break_glass: bool = False
+    break_glass: bool = False  # live session and `admin_can_read_private` (app_break_glass_active)
+    active: bool = True  # membership, workspace and organization all `active` (rule 1)
+
+    @property
+    def overfetch(self) -> bool:
+        """True when the grant set is too large to inline (R-35.6)."""
+        return self.role == "tenant" and len(self.grants) > INLINE_MATTERS
+
+
+def candidate_limits(scope: VectorScope, limit: int) -> tuple[int, ...]:
+    """Fetch sizes to try in order. Inline filters fetch `limit` once; the over-fetch path starts at
+    `OVERFETCH_CANDIDATES` and doubles up to `OVERFETCH_CAP` while too few candidates survive RLS (R-35.6)."""
+    if limit < 1:
+        raise ValueError("limit must be positive")
+    if not scope.overfetch:
+        return (limit,)
+    sizes: list[int] = []
+    size = max(limit, OVERFETCH_CANDIDATES)
+    while size < OVERFETCH_CAP:
+        sizes.append(size)
+        size *= 2
+    sizes.append(max(size, OVERFETCH_CAP) if not sizes else OVERFETCH_CAP)
+    return tuple(sizes)
 
 
 @dataclass
@@ -67,8 +100,8 @@ class ChunkPoint:
     matter_id: str | None
     tier: int
     dense: list[float]
-    sparse_indices: list[int] = field(default_factory=list)
-    sparse_values: list[float] = field(default_factory=list)
+    sparse_indices: list[int] = field(default_factory=list[int])
+    sparse_values: list[float] = field(default_factory=list[float])
     embedding_version: str = ""
 
     def payload(self) -> dict[str, Any]:
@@ -94,41 +127,48 @@ def _any(key: str, values: Iterable[Any]) -> models.FieldCondition:
     return models.FieldCondition(key=key, match=models.MatchAny(any=list(values)))
 
 
+def _matter_tier(matter: str, ceiling: int) -> models.Filter:
+    return models.Filter(
+        must=[
+            _match("visibility", "matter"),
+            _match("matter_id", matter),
+            models.FieldCondition(key="tier", range=models.Range(lte=ceiling)),
+        ]
+    )
+
+
 def build_filter(scope: VectorScope) -> models.Filter:
-    if not scope.org_id or not scope.workspace_id or scope.role not in {"admin", "tenant"}:
-        raise ValueError("a vector query needs an active admin or tenant principal")
-    should: list[models.Condition] = [_match("owner_id", scope.user_id)]
+    """The vector filter for one resolved principal, mirroring §5.4 rules 1 to 8 (R-4.4, R-6.3, R-35.2).
+
+    Rule 1 has no filter: an inactive or non-content principal raises `NoFilter`. Every filter must-matches
+    `org_id` and `workspace_id`. Rule 2 is a `must_not` on every walled matter, so it beats ownership. The `should`
+    clauses are rules 3 to 7; rule 8 is "nothing else matches". The result equals the rule set on inline grants and
+    is a superset on the over-fetch path, where the grant clause becomes `visibility = matter` and RLS decides.
+    """
+    if (
+        not scope.active
+        or scope.role not in CONTENT_ROLES
+        or not scope.org_id
+        or not scope.workspace_id
+        or not scope.user_id
+    ):
+        raise NoFilter("a vector query needs an active admin or tenant principal in a workspace")
+    should: list[models.Condition] = [_match("owner_id", scope.user_id)]  # rule 3
     if scope.role == "admin":
-        should.append(_match("visibility", "matter"))
+        should.append(_match("visibility", "matter"))  # rule 4
         if scope.break_glass:
-            should.append(_match("visibility", "private"))
+            should.append(_match("visibility", "private"))  # rule 7
     else:
-        if len(scope.grants) > INLINE_MATTERS:
-            should.append(_match("visibility", "matter"))  # over-fetch path; RLS decides (G5.9)
+        if scope.overfetch:
+            should.append(_match("visibility", "matter"))  # rule 5, over-fetch path (R-35.6)
         else:
-            for matter, ceiling in scope.grants:
-                should.append(
-                    models.Filter(
-                        must=[
-                            _match("visibility", "matter"),
-                            _match("matter_id", matter),
-                            models.FieldCondition(key="tier", range=models.Range(lte=ceiling)),
-                        ]
-                    )
-                )
-        for matter, cap in scope.emergency:
-            should.append(
-                models.Filter(
-                    must=[
-                        _match("visibility", "matter"),
-                        _match("matter_id", matter),
-                        models.FieldCondition(key="tier", range=models.Range(lte=min(cap, 3))),
-                    ]
-                )
-            )
+            should.extend(_matter_tier(m, ceiling) for m, ceiling in scope.grants)  # rule 5
+        should.extend(
+            _matter_tier(m, min(cap, EMERGENCY_TIER_CEILING)) for m, cap in scope.emergency
+        )  # rule 6
     must_not: list[models.Condition] = []
     if scope.walled_matters:
-        must_not.append(_any("matter_id", sorted(scope.walled_matters)))
+        must_not.append(_any("matter_id", sorted(scope.walled_matters)))  # rule 2
     return models.Filter(
         must=[_match("org_id", scope.org_id), _match("workspace_id", scope.workspace_id)],
         should=should,
@@ -163,7 +203,7 @@ class VectorReader:
     ) -> list[tuple[str, float]]:
         """Fused dense + sparse search (Qdrant Query API, reciprocal rank fusion) inside the scope filter."""
         flt = build_filter(scope)
-        prefetch = []
+        prefetch: list[models.Prefetch] = []
         if dense is not None:
             prefetch.append(models.Prefetch(query=dense, using=DENSE, limit=limit, filter=flt))
         if sparse is not None and sparse[0]:
@@ -209,25 +249,35 @@ class VectorWriter:
                 payload_m=16, m=0
             ),  # per-tenant HNSW graphs (tiered multitenancy)
         )
-        for key, schema in [
-            ("org_id", models.KeywordIndexParams(type="keyword", is_tenant=True)),
-            ("workspace_id", models.KeywordIndexParams(type="keyword", is_tenant=True)),
-            ("document_id", "keyword"),
-            ("owner_id", "keyword"),
-            ("visibility", "keyword"),
-            ("matter_id", "keyword"),
-            ("chunk_id", "keyword"),
-            ("tier", "integer"),
-        ]:
+        indexes: list[tuple[str, models.PayloadSchemaType | models.KeywordIndexParams]] = [
+            (
+                "org_id",
+                models.KeywordIndexParams(type=models.KeywordIndexType.KEYWORD, is_tenant=True),
+            ),
+            (
+                "workspace_id",
+                models.KeywordIndexParams(type=models.KeywordIndexType.KEYWORD, is_tenant=True),
+            ),
+            ("document_id", models.PayloadSchemaType.KEYWORD),
+            ("owner_id", models.PayloadSchemaType.KEYWORD),
+            ("visibility", models.PayloadSchemaType.KEYWORD),
+            ("matter_id", models.PayloadSchemaType.KEYWORD),
+            ("chunk_id", models.PayloadSchemaType.KEYWORD),
+            ("tier", models.PayloadSchemaType.INTEGER),
+        ]
+        for key, schema in indexes:
             self._client.create_payload_index(self.collection, key, field_schema=schema)
 
     def upsert(self, points: list[ChunkPoint]) -> None:
+        """Write points. Each payload also gets `indexed_at` (Unix seconds), which the reconciler's orphan grace
+        period is measured from (R-36.4)."""
         if not points:
             return
         for p in points:
             if not p.org_id or not p.workspace_id:
                 raise ValueError("every point needs org_id and workspace_id")
-        structs = []
+        now = int(time.time())
+        structs: list[models.PointStruct] = []
         for p in points:
             vectors: dict[str, Any] = {DENSE: p.dense}
             if p.sparse_indices:
@@ -236,18 +286,22 @@ class VectorWriter:
                 )
             structs.append(
                 models.PointStruct(
-                    id=point_id(p.chunk_id, p.version), vector=vectors, payload=p.payload()
+                    id=point_id(p.chunk_id, p.version),
+                    vector=vectors,
+                    payload={**p.payload(), "indexed_at": now},
                 )
             )
         self._client.upsert(self.collection, points=structs, wait=True)
 
-    def set_payload(
+    def update_payload(
         self, org_id: str, workspace_id: str, document_id: str, payload: dict[str, Any]
     ) -> None:
-        """Visibility, matter, tier or owner changed in PostgreSQL (outbox, 10.6)."""
-        allowed = {"visibility", "matter_id", "tier", "owner_id"}
-        if not set(payload) <= allowed:
-            raise ValueError(f"only {sorted(allowed)} may change in place")
+        """Set the scope fields of every point of one document to PostgreSQL's values (outbox, 10.6, R-36.2).
+        Only `SCOPE_FIELDS` may change in place; anything else needs a re-upsert."""
+        if not payload or not set(payload) <= SCOPE_FIELDS:
+            raise ValueError(f"only {sorted(SCOPE_FIELDS)} may change in place")
+        if not document_id:
+            raise ValueError("document_id is required")
         self._client.set_payload(
             self.collection,
             payload=payload,
@@ -255,22 +309,28 @@ class VectorWriter:
             wait=True,
         )
 
-    def delete_document(self, org_id: str, workspace_id: str, document_id: str) -> None:
+    def delete_by_filter(
+        self,
+        org_id: str,
+        workspace_id: str,
+        *,
+        document_id: str | None = None,
+        point_ids: Sequence[str] = (),
+    ) -> None:
+        """Delete the points of one document, or the listed points, inside one organization and workspace.
+        At least one of `document_id` and `point_ids` is required, so a workspace is never emptied by mistake."""
+        extra: list[models.Condition] = []
+        if document_id:
+            extra.append(_match("document_id", document_id))
+        if point_ids:
+            extra.append(models.HasIdCondition(has_id=list[models.ExtendedPointId](point_ids)))
+        if not extra:
+            raise ValueError("delete_by_filter needs a document_id or point ids")
         self._client.delete(
             self.collection,
-            points_selector=_selector(org_id, workspace_id, [_match("document_id", document_id)]),
+            points_selector=_selector(org_id, workspace_id, extra),
             wait=True,
         )
-
-    def delete_points(self, org_id: str, workspace_id: str, point_ids: list[str]) -> None:
-        if point_ids:
-            self._client.delete(
-                self.collection,
-                points_selector=_selector(
-                    org_id, workspace_id, [models.HasIdCondition(has_id=point_ids)]
-                ),
-                wait=True,
-            )
 
     def scroll_workspace(
         self, org_id: str, workspace_id: str

@@ -8,15 +8,22 @@ Path C: join as tenant with the 32-character Admin Code; `pending_approval` unti
         shows what the code joins without consuming a use.
 A membership's role never changes (R-1 criterion 8, enforced by the database too): a person who needs another role
 is removed and onboards again. The MVP API still reports `pending_approval` as `pending` (`wire_status`).
+`remove` (6.2) ends an active or suspended membership; the removed row is kept, so the person may onboard again.
+A tenant request is auto-approved by the system actor when the workspace join policy allows it (R-14.5).
+Approved and ended memberships are mirrored to the Auth0 Organization only when AUTH0_ORGANIZATIONS=on.
 The role comes from the kind of code, never from the client. Every code failure returns one identical error;
 the true reason goes to the audit log only. Transitions come from contracts/state-machines.yaml.
 """
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import logging
 import re
 import uuid
+from collections.abc import Iterator
+from contextlib import AbstractContextManager, contextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
@@ -25,11 +32,21 @@ import psycopg
 from psycopg import sql
 
 import lmqa_audit
-from identity.ratelimit import SlidingWindow
+from identity.auth0_mgmt import Auth0Error, Auth0Management
+from identity.code_limits import CodeAttemptLimiter, LimiterUnavailable
+from identity.lifecycle import cascade_suspend_tenants, restore_cascade_suspended
+from identity.saga import DATA_REGIONS, DEPLOYMENT_TYPES, OrganizationSaga, SagaResult
 from lmqa_db import Claims, Database, Row
 from lmqa_keys import Field, FieldCipher, KeyProviderError, field_cipher_from_settings
-from lmqa_models.contracts import Machine, feature_enabled
-from lmqa_models.errors import BadRequest, Conflict, NotFound, ServiceError, TooManyRequests
+from lmqa_models.contracts import Machine, Transition, feature_enabled
+from lmqa_models.errors import (
+    BadRequest,
+    Conflict,
+    Forbidden,
+    NotFound,
+    ServiceError,
+    Unavailable,
+)
 from lmqa_models.principal import Membership, Principal
 from lmqa_models.settings import ConfigError, Settings
 from lmqa_security import codes
@@ -51,7 +68,10 @@ CODE_POLICY: dict[codes.Kind, tuple[timedelta, int]] = {  # blueprint 7.6: expir
 
 MEMBERSHIP_SQL = """
     select m.id, m.role, m.status, m.org_id, o.name as org_name, o.kind as org_kind, o.status as org_status,
-           m.workspace_id, w.name as workspace_name, w.status as workspace_status
+           m.workspace_id, w.name as workspace_name, w.status as workspace_status,
+           m.scope_hash, m.scope_version, m.principal_version,
+           exists (select 1 from memberships a where a.workspace_id = m.workspace_id and a.role = 'admin'
+                   and a.status = 'active' and a.owner_linked) as owner_linked_admin
     from memberships m
     join organizations o on o.id = m.org_id
     left join workspaces w on w.id = m.workspace_id
@@ -63,6 +83,46 @@ MEMBERSHIP_SQL = """
 def wire_status(status: str) -> str:
     """The membership state as the MVP API and frontend name it: section 6.2 `pending_approval` is `pending`."""
     return "pending" if status == "pending_approval" else status
+
+
+def join_policy_allows(policy: str | None, domains: list[str] | None, email: str | None) -> bool:
+    """Guard `join_policy_allows` (R-14.5): `auto`, or `domain_allowlist` with the email's domain on the list
+    (exact match, case-insensitive). Anything else, including `manual` and an unknown policy, waits for the admin."""
+    if policy == "auto":
+        return True
+    if policy != "domain_allowlist" or not email or email.count("@") != 1:
+        return False
+    domain = email.rsplit("@", 1)[1].strip().lower()
+    return bool(domain) and domain in {d.strip().lower() for d in domains or ()}
+
+
+def route_step(route: str, action: str, status: str) -> Transition | None:
+    """The route view's transition for a public {action} on a row in `status`. `remove` covers both an active and a
+    suspended row (6.2): a suspended row takes `remove_suspended`. A `*_suspended` name is never a public action, so
+    it cannot dodge the step-up rule keyed on the public name."""
+    if action.endswith("_suspended"):
+        return None
+    machine = Machine.load(route)
+    step = machine.action(action)
+    if step is not None and step.from_status != status:
+        alt = machine.action(f"{action}_suspended")
+        if alt is not None and alt.from_status == status:
+            step = alt
+    return step
+
+
+# memberships.state_reason per route action (6.2); `suspend` depends on who suspends.
+STATE_REASON = {
+    "approve": "approved",
+    "reject": "rejected",
+    "reactivate": "reactivated",
+    "remove": "removed",
+    "remove_suspended": "removed",
+}
+SUSPEND_REASON = {
+    "admin_membership": "suspended_by_super_admin",
+    "tenant_membership": "suspended_by_admin",
+}
 
 
 def _move_workspace(
@@ -81,6 +141,27 @@ def _move_workspace(
             [step, workspace_id],
         )
         current = step
+
+
+CASCADE_ACTOR = "identity:cascade"
+
+
+@contextmanager
+def _system_step(conn: psycopg.Connection[Row], user_id: str) -> Iterator[None]:
+    """Run part of a Super Admin's transaction as the `system` actor (R-17.1, R-17.2). The Super Admin context
+    cannot reach tenant memberships (16_super_admin.sql, R-3.3) and the `membership.cascade_*` pairs list only
+    `system`, so the cascade swaps the transaction-local context to `app.actor` with no `app.user_id`, then
+    restores the caller. It stays one transaction: the cascade commits or rolls back with the admin's change.
+    On an exception the transaction aborts, so nothing runs in the system context afterwards."""
+    conn.execute(
+        "select set_config('app.user_id', '', true), set_config('app.actor', %s, true)",
+        [CASCADE_ACTOR],
+    )
+    yield
+    conn.execute(
+        "select set_config('app.user_id', %s, true), set_config('app.actor', '', true)",
+        [user_id],
+    )
 
 
 def _actor(p: Principal, target: Row) -> str:
@@ -125,6 +206,10 @@ def _membership(row: Row | None) -> Membership | None:
         workspace_id=str(row["workspace_id"]) if row["workspace_id"] else None,
         workspace_name=row["workspace_name"],
         workspace_status=row["workspace_status"],
+        owner_linked_admin=bool(row.get("owner_linked_admin")),
+        scope_hash=str(row.get("scope_hash") or ""),
+        scope_version=int(row.get("scope_version") or 0),
+        principal_version=int(row.get("principal_version") or 0),
     )
 
 
@@ -157,12 +242,23 @@ def _code_meta(row: Row) -> dict[str, Any]:
 
 
 class IdentityService:
-    def __init__(self, settings: Settings, db: Database, keys: FieldCipher | None = None) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        db: Database,
+        keys: FieldCipher | None = None,
+        auth0: Auth0Management | None = None,
+        limiter: CodeAttemptLimiter | None = None,
+    ) -> None:
         self._s = settings
         self._db = db
         self.keys = keys or field_cipher_from_settings()
-        self._fail_user = SlidingWindow(5, 15 * 60)  # blueprint 7.6 rate limits
-        self._fail_ip = SlidingWindow(20, 60 * 60)
+        self._auth0 = (
+            auth0  # None unless AUTH0_ORGANIZATIONS=on (identity.auth0_mgmt.management_from_env)
+        )
+        self._saga: OrganizationSaga | None = None
+        # Code-attempt limits and the per-lookup-ID breaker in Valkey (R-16.7, Q-33); lazy, fails closed.
+        self._limiter = limiter or CodeAttemptLimiter()
 
     # ------------------------------------------------------------------ keys
     def ensure_keys(self, org_id: str, workspace_id: str | None = None) -> None:
@@ -263,7 +359,12 @@ class IdentityService:
                 },
                 "workspace": None
                 if m.workspace_id is None
-                else {"id": m.workspace_id, "name": m.workspace_name, "status": m.workspace_status},
+                else {
+                    "id": m.workspace_id,
+                    "name": m.workspace_name,
+                    "status": m.workspace_status,
+                    "owner_linked_admin": m.owner_linked_admin,
+                },
             }
         return {
             "user": {"id": p.user_id, "email": p.email, "name": p.name},
@@ -356,72 +457,122 @@ class IdentityService:
             raise Conflict("You already have a membership. One membership per person is supported.")
 
     # ------------------------------------------------------------------ path A
-    def create_organization(self, p: Principal, name: str, kind: str) -> dict[str, Any]:
+    def _saga_conn(self) -> AbstractContextManager[Any]:
+        return self._db.as_service("identity", Claims(actor="identity:saga"))
+
+    @property
+    def saga(self) -> OrganizationSaga:
+        if self._saga is None:
+            self._saga = OrganizationSaga(self._saga_conn, self.keys.ring.provider, self._auth0)
+        return self._saga
+
+    def create_organization(
+        self,
+        p: Principal,
+        name: str,
+        deployment_type: str,
+        data_region: str,
+        idempotency_key: str,
+    ) -> dict[str, Any]:
+        """R-12: record the organization `pending` and run the provisioning saga. The organization becomes `active`
+        (and the creator its Super Admin) only when every step succeeded; a failed step is retried by the identity
+        worker with backoff, and a permanent failure compensates (Q-31). A replay with the same idempotency key
+        returns the original result and creates nothing."""
+        key = (idempotency_key or "").strip()
+        if not 8 <= len(key) <= 128:
+            raise BadRequest("An idempotency key of 8 to 128 characters is required.")
+        with self._saga_conn() as conn:
+            sagas = conn.execute(
+                "select id, idempotency_key from provisioning_sagas where kind = 'organization' and user_id = %s"
+                " and (idempotency_key = %s or state in ('running', 'compensating'))",
+                [p.user_id, key],
+            ).fetchall()
+        if replay := next((s for s in sagas if s["idempotency_key"] == key), None):
+            return self._org_result(self.saga.resume(str(replay["id"])))
+        if sagas:
+            raise Conflict("Your organization is still being set up. Try again in a minute.")
         self._require_no_membership(p)
-        if kind not in {"legal", "medical", "both"}:
-            raise BadRequest("Organization type must be legal, medical or both.")
-        org_name = _clean_name(name, "Organization name")
-        with self._db.as_service("identity", p) as conn:
-            try:
-                org = conn.execute(
-                    "insert into organizations (name, kind, created_by) values (%s, %s, %s) returning id",
-                    [org_name, kind, p.user_id],
-                ).fetchone()
-                assert org is not None
-                conn.execute(
-                    "insert into memberships (user_id, org_id, role, status, decided_at)"
-                    " values (%s, %s, 'super_admin', 'active', now())",
-                    [p.user_id, org["id"]],
-                )
-            except psycopg.errors.UniqueViolation as exc:
-                raise Conflict("You already have a membership.") from exc
-            lmqa_audit.append(
-                conn,
-                org_id=org["id"],
-                actor_id=p.user_id,
-                action="org.created",
-                target_type="organization",
-                target_id=org["id"],
-                payload={"kind": kind},
+        if deployment_type not in DEPLOYMENT_TYPES:
+            raise BadRequest("Deployment type must be legal, medical or both.")
+        if data_region not in DATA_REGIONS:
+            raise BadRequest(f"Data region must be one of {', '.join(DATA_REGIONS)}.")
+        result = self.saga.start(
+            user_id=p.user_id,
+            user_sub=p.sub,
+            name=_clean_name(name, "Organization name"),
+            deployment_type=deployment_type,
+            data_region=data_region,
+            idempotency_key=key,
+        )
+        return self._org_result(result)
+
+    @staticmethod
+    def _org_result(result: SagaResult) -> dict[str, Any]:
+        if result.state in {"compensated", "failed"}:
+            raise Unavailable(
+                "Your organization could not be set up and nothing was kept. Try again later."
             )
-        self._provision_after(org["id"])
-        return {"organization_id": str(org["id"])}
+        return {
+            "organization_id": result.org_id,
+            "saga_id": result.saga_id,
+            "status": "active" if result.state == "completed" else "pending",
+            "provisioning": result.state,
+        }
 
     # ------------------------------------------------------------------ codes
-    def _pepper(self) -> str:
-        if not self._s.code_pepper:
-            raise ConfigError("CODE_PEPPER_V1 is not set. Run: make setup")
-        return self._s.code_pepper
+    def _peppers(self) -> codes.Peppers:
+        ring = dict(self._s.code_peppers)
+        if self._s.code_pepper and self._s.code_pepper_id not in ring:
+            ring[self._s.code_pepper_id] = self._s.code_pepper
+        if not ring.get(self._s.code_pepper_id):
+            raise ConfigError(
+                f"CODE_PEPPER_{self._s.code_pepper_id.upper()} is not set. Run: make setup"
+            )
+        return codes.Peppers(self._s.code_pepper_id, tuple(sorted(ring.items())))
 
     def generate_code(self, p: Principal, kind: codes.Kind) -> dict[str, Any]:
-        """Rotate: revoke the scope's previous code, create a new one, return the plaintext once."""
+        """Rotate (R-16.5): the scope's live code moves to `rotated` (a disabled one stays disabled) and gets
+        `revoked_at`, so its next redemption fails; a new code is created and its plaintext returned once. Pending
+        requests made with the old code are left pending for the approver to re-review."""
         m = p.membership
         assert m is not None
-        new = codes.generate(kind)
         ttl, max_uses = CODE_POLICY[kind]
         workspace_id = m.workspace_id if kind == "admin" else None
+        peppers = self._peppers()
         with self._db.as_service("identity", p) as conn:
-            conn.execute(
-                "update join_codes set revoked_at = now() where org_id = %s and kind = %s"
-                " and workspace_id is not distinct from %s and revoked_at is null",
+            old = conn.execute(
+                "update join_codes set revoked_at = now(),"
+                " state = case when state = 'active' then 'rotated' else state end"
+                " where org_id = %s and kind = %s and workspace_id is not distinct from %s"
+                " and revoked_at is null returning lookup_id",
                 [m.org_id, kind, workspace_id],
-            )
-            row = conn.execute(
-                "insert into join_codes (kind, lookup_id, code_hmac, pepper_id, org_id, workspace_id, created_by,"
-                " expires_at, max_uses) values (%s, %s, %s, %s, %s, %s, %s, %s, %s)"
-                " returning created_at, expires_at, max_uses, uses",
-                [
-                    kind,
-                    new.lookup_id,
-                    codes.code_hmac(self._pepper(), kind, new.code),
-                    self._s.code_pepper_id,
-                    m.org_id,
-                    workspace_id,
-                    p.user_id,
-                    datetime.now(UTC) + ttl,
-                    max_uses,
-                ],
-            ).fetchone()
+            ).fetchall()
+            for _ in range(3):  # a lookup-ID collision (32^8 space) is retried with a fresh code
+                new = codes.generate(kind)
+                pepper_id, mac = peppers.hash_new(kind, new.code)
+                try:
+                    with conn.transaction():
+                        row = conn.execute(
+                            "insert into join_codes (kind, lookup_id, code_hmac, pepper_id, org_id, workspace_id,"
+                            " created_by, expires_at, max_uses) values (%s, %s, %s, %s, %s, %s, %s, %s, %s)"
+                            " returning created_at, expires_at, max_uses, uses",
+                            [
+                                kind,
+                                new.lookup_id,
+                                mac,
+                                pepper_id,
+                                m.org_id,
+                                workspace_id,
+                                p.user_id,
+                                datetime.now(UTC) + ttl,
+                                max_uses,
+                            ],
+                        ).fetchone()
+                    break
+                except psycopg.errors.UniqueViolation:
+                    continue
+            else:  # pragma: no cover - three collisions in a 2^40 space
+                raise Unavailable("Could not create a code. Try again.")
             assert row is not None
             lmqa_audit.append(
                 conn,
@@ -431,6 +582,7 @@ class IdentityService:
                 action=f"code.{kind}.rotated",
                 target_type="join_code",
                 target_id=new.lookup_id,
+                payload={"previous_lookup_ids": [r["lookup_id"] for r in old]},
             )
         return {"code": new.display, "lookup_id": new.lookup_id, **_code_meta(row)}
 
@@ -447,7 +599,76 @@ class IdentityService:
             ).fetchone()
         return None if row is None else {"lookup_id": row["lookup_id"], **_code_meta(row)}
 
-    def _redeem(  # noqa: C901, PLR0913 - one linear flow; splitting it is a DEV-33 follow-up
+    def _ip_hash(self, ip: str) -> bytes:
+        """Keyed, so the attempt log cannot be reversed by enumerating addresses."""
+        key = codes.pepper_bytes(self._peppers().get(self._s.code_pepper_id) or "")
+        return hmac.new(key, f"ip:{ip}".encode(), hashlib.sha256).digest()
+
+    def _log_attempt(
+        self,
+        conn: psycopg.Connection[Row],
+        p: Principal,
+        ip: str,
+        lookup_id: str | None,
+        reason: str,
+    ) -> None:
+        conn.execute(
+            "insert into join_attempts (lookup_id, user_id, ip_hash, outcome, true_reason)"
+            " values (%s, %s, %s, %s, %s)",
+            [
+                lookup_id,
+                p.user_id,
+                self._ip_hash(ip),
+                "ok" if reason == "ok" else "rejected",
+                reason,
+            ],
+        )
+
+    def _reject(
+        self, p: Principal, ip: str, lookup_id: str | None, reason: str, row: Row | None
+    ) -> None:
+        """Record a refused attempt with its true reason (R-16.8). Own transaction, so the record survives the
+        caller's rollback. The caller sees only `CodeInvalid`."""
+        with self._db.as_service("identity", Claims(actor="identity")) as conn:
+            self._log_attempt(conn, p, ip, lookup_id, reason)
+            if row is not None:
+                lmqa_audit.append(
+                    conn,
+                    org_id=row["org_id"],
+                    workspace_id=row["workspace_id"],
+                    actor_id=p.user_id,
+                    action="code.rejected",
+                    target_type="join_code",
+                    target_id=row["lookup_id"],
+                    payload={"reason": reason},
+                )
+
+    @staticmethod
+    def _rejection(  # noqa: PLR0911 - one return per true reason
+        row: Row | None, kind: codes.Kind, code: str | None, valid: bool
+    ) -> str | None:
+        """The true reason a code is refused, or None when it may be used."""
+        if code is None:
+            return "format"
+        if row is None:
+            return "unknown_lookup_id"
+        if not valid:
+            return "mismatch"
+        if row["state"] != "active":
+            return str(row["state"])  # rotated, expired, exhausted, disabled, revoked
+        if row["revoked_at"] is not None:
+            return "revoked"
+        if row["expires_at"] <= datetime.now(UTC):
+            return "expired"
+        if row["uses"] >= row["max_uses"]:
+            return "exhausted"
+        if row["org_status"] != "active" or (
+            kind == "admin" and row["workspace_status"] != "active"
+        ):
+            return "scope_inactive"
+        return None
+
+    def _redeem(  # noqa: PLR0913 - the redemption inputs
         self,
         conn: psycopg.Connection[Row],
         p: Principal,
@@ -457,57 +678,60 @@ class IdentityService:
         *,
         consume: bool,
     ) -> Row:
-        if self._fail_user.blocked(p.user_id) or self._fail_ip.blocked(ip):
-            raise TooManyRequests("Too many attempts. Try again later.")
+        """Look the code up by its public ID and compare the HMAC in constant time (R-16.6). Every failure raises
+        the one `CodeInvalid` error; the true reason goes to `join_attempts` and the audit log only (R-16.8). No use
+        is counted here: `_count_use` runs after the membership row exists (R-16.12).
+
+        Limits first (R-16.7): a refusal by the user or IP limit, an open lookup-ID breaker, or an unreachable Valkey
+        (fail closed) raises the same `CodeInvalid` before any lookup, with the true reason recorded."""
+        lookup_id = codes.lookup_of(raw)
+        ip_key = self._ip_hash(ip).hex()
+        refused: str | None
+        try:
+            refused = self._limiter.refusal(p.user_id, ip_key, lookup_id)
+        except LimiterUnavailable:
+            log.warning("join-code attempt refused: code-attempt limiter unavailable (fail closed)")
+            refused = "unavailable"
+        if refused is not None:
+            self._reject(p, ip, lookup_id, f"limit_{refused}", None)
+            raise CodeInvalid
         code = codes.parse(raw, kind)
         row = None
         if code is not None:
             row = conn.execute(
-                "select c.*, w.status as workspace_status, w.name as workspace_name, o.name as org_name,"  # noqa: S608 - columns allow-listed by PROFILE_FIELDS; values bound
+                "select c.*, w.status as workspace_status, w.name as workspace_name, o.name as org_name,"  # noqa: S608 - fixed SQL; values bound
+                " w.join_policy, w.allowed_domains,"
                 " o.status as org_status from join_codes c join organizations o on o.id = c.org_id"
                 " left join workspaces w on w.id = c.workspace_id"
                 " where c.lookup_id = %s and c.kind = %s" + (" for update of c" if consume else ""),
                 [code[: codes.LOOKUP_LEN], kind],
             ).fetchone()
-        # Constant-time comparison; burns the same work when no row exists (blueprint 7.6).
-        valid = code is not None and codes.matches(
-            self._pepper(), kind, code, row["code_hmac"] if row else None
+        # Constant-time comparison under the row's pepper version; same work when no row exists (7.6).
+        valid = code is not None and self._peppers().verify(
+            kind,
+            code,
+            row["pepper_id"] if row else None,
+            bytes(row["code_hmac"]) if row else None,
         )
-        reason = None
-        if not valid:
-            reason = "format" if code is None else "mismatch"
-        elif row is not None:
-            if row["revoked_at"] is not None:
-                reason = "revoked"
-            elif row["expires_at"] <= datetime.now(UTC):
-                reason = "expired"
-            elif row["uses"] >= row["max_uses"]:
-                reason = "exhausted"
-            elif row["org_status"] != "active" or (
-                kind == "admin" and row["workspace_status"] != "active"
-            ):
-                reason = "scope_inactive"
+        reason = self._rejection(row, kind, code, valid)
         if reason is not None or row is None:
-            self._fail_user.hit(p.user_id)
-            self._fail_ip.hit(ip)
-            if row is not None and valid:
-                with self._db.as_service(
-                    "identity", p
-                ) as log_conn:  # own transaction: the caller's rolls back
-                    lmqa_audit.append(
-                        log_conn,
-                        org_id=row["org_id"],
-                        workspace_id=row["workspace_id"],
-                        actor_id=p.user_id,
-                        action="code.rejected",
-                        target_type="join_code",
-                        target_id=row["lookup_id"],
-                        payload={"reason": reason},
-                    )
+            self._limiter.record_failure(p.user_id, ip_key, lookup_id)
+            self._reject(p, ip, lookup_id, reason or "unknown_lookup_id", row)
             raise CodeInvalid
-        if consume:
-            conn.execute("update join_codes set uses = uses + 1 where id = %s", [row["id"]])
+        if consume:  # same transaction: kept only if the membership is created
+            self._log_attempt(conn, p, ip, row["lookup_id"], "ok")
         return row
+
+    @staticmethod
+    def _count_use(conn: psycopg.Connection[Row], row: Row) -> None:
+        """Count one use for the membership just created in this transaction (R-16.12). The row lock taken by
+        `_redeem` serializes concurrent joins; the last use moves the code to `exhausted`."""
+        conn.execute(
+            "update join_codes set uses = uses + 1,"
+            " state = case when uses + 1 >= max_uses then 'exhausted' else state end"
+            " where id = %s and uses < max_uses",
+            [row["id"]],
+        )
 
     # ------------------------------------------------------------------ path B
     def join_admin(
@@ -530,6 +754,7 @@ class IdentityService:
                 )
             except psycopg.errors.UniqueViolation as exc:
                 raise Conflict("You already have a membership.") from exc
+            self._count_use(conn, row)
             lmqa_audit.append(
                 conn,
                 org_id=row["org_id"],
@@ -570,6 +795,7 @@ class IdentityService:
                 )
             except psycopg.errors.UniqueViolation as exc:
                 raise Conflict("You already have a membership.") from exc
+            self._count_use(conn, row)
             lmqa_audit.append(
                 conn,
                 org_id=row["org_id"],
@@ -578,8 +804,40 @@ class IdentityService:
                 action="tenant.join_requested",
                 target_type="user",
                 target_id=p.user_id,
+                payload={"lookup_id": row["lookup_id"]},
             )
+        if self._auto_approve(p, row):
+            self._auth0_sync(p.user_id, row["org_id"], "tenant", "active")
+            return {"status": "active", "workspace": row["workspace_name"]}
         return {"status": "pending", "workspace": row["workspace_name"]}
+
+    def _auto_approve(self, p: Principal, row: Row) -> bool:
+        """R-14.5: the workspace join policy. `manual` (the default for every new workspace, R-14.6) waits for the
+        admin; `auto` and a matching `domain_allowlist` approve on submission. The request is created
+        `pending_approval` first (6.2) and moved by the system actor (`membership.auto_approve`) in its own
+        transaction: the member may never change their own row."""
+        if not join_policy_allows(row.get("join_policy"), row.get("allowed_domains"), p.email):
+            return False
+        MEMBERSHIP.check("system", "pending_approval", "active", {"join_policy_allows": True})
+        with self._db.as_service("identity", Claims(actor="identity:join_policy")) as conn:
+            moved = conn.execute(
+                "update memberships set status = 'active', state_reason = 'approved', decided_at = now()"
+                " where user_id = %s and workspace_id = %s and role = 'tenant' and status = 'pending_approval'"
+                " returning id",
+                [p.user_id, row["workspace_id"]],
+            ).fetchone()
+            if moved is None:
+                return False
+            lmqa_audit.append(
+                conn,
+                org_id=row["org_id"],
+                workspace_id=row["workspace_id"],
+                action="tenant.auto_approved",
+                target_type="membership",
+                target_id=moved["id"],
+                payload={"join_policy": row["join_policy"]},
+            )
+        return True
 
     def withdraw(self, p: Principal) -> None:
         m = p.membership
@@ -641,31 +899,132 @@ class IdentityService:
         route: str,
         action: str,
         what: str,
-    ) -> tuple[Row, str]:
+    ) -> tuple[Row, Transition]:
         """Check one {action} request against the route view and the `membership` machine (R-10.5, R-10.4)."""
-        t = Machine.load(route).action(action)
-        if t is None:
+        if route_step(route, action, "") is None:
             raise NotFound("Unknown action.")
         if target is None:
             raise NotFound(f"{what} not found.")
+        t = route_step(route, action, target["status"])
+        assert t is not None
         if target["status"] != t.from_status:
             raise Conflict(f"Cannot {action} a {what.lower()} whose status is {target['status']}.")
         assert p.membership is not None
         MEMBERSHIP.check(
             _actor(p, target), t.from_status, t.to_status, {"approver_active": p.membership.active}
         )
+        reason = SUSPEND_REASON[route] if t.action == "suspend" else STATE_REASON[t.action]
         conn.execute(
-            "update memberships set status = %s, decided_at = now(), approver_id = %s where id = %s",
-            [t.to_status, p.user_id, target["id"]],
+            "update memberships set status = %s, state_reason = %s, decided_at = now(), approver_id = %s"
+            " where id = %s",
+            [t.to_status, reason, p.user_id, target["id"]],
         )
-        return target, t.to_status
+        return target, t
 
-    def decide_admin(self, p: Principal, membership_id: str, action: str) -> dict[str, Any]:
+    def _check_owner_linked(self, conn: psycopg.Connection[Row], p: Principal, target: Row) -> None:
+        """R-9.3 and R-9.4 for approving an admin declared owner-linked: while the organization has a co-owner only
+        the co-owner may approve, and the identity must not share a verified email with the owner (the Super Admin
+        who is not the co-owner). Authenticators are not compared: no authenticator registry exists yet."""
+        org = conn.execute(
+            "select exists (select 1 from memberships where org_id = %(org)s and role = 'super_admin'"
+            "   and co_owner and status = 'active') as has_co_owner,"
+            " exists (select 1 from memberships where org_id = %(org)s and user_id = %(me)s"
+            "   and role = 'super_admin' and co_owner and status = 'active') as caller_co_owner,"
+            " exists (select 1 from memberships o join users ou on ou.id = o.user_id"
+            "   join users t on t.id = %(target)s"
+            "   where o.org_id = %(org)s and o.role = 'super_admin' and not o.co_owner and o.status = 'active'"
+            "   and ou.email_blind_index is not null and ou.email_blind_index = t.email_blind_index)"
+            " as shares_email",
+            {"org": target["org_id"], "me": p.user_id, "target": target["user_id"]},
+        ).fetchone()
+        assert org is not None
+        if org["has_co_owner"] and not org["caller_co_owner"]:
+            raise Forbidden("Only the co-owner can approve an owner-linked admin.")
+        if org["shares_email"]:
+            raise Conflict(
+                "An owner-linked admin must use a different verified email from the Super Admin."
+            )
+
+    def _auth0_sync(self, user_id: Any, org_id: Any, role: str, status: str) -> None:
+        """R-11.7, R-13.3, 8.6 step 3: after the database change commits, mirror it in the Auth0 Organization. Only
+        when AUTH0_ORGANIZATIONS=on (`self._auth0` is set). Best effort: the database already grants or denies
+        access, so an Auth0 failure is logged and picked up by role reconciliation (G2.11)."""
+        if self._auth0 is None:
+            return
+        try:
+            with self._db.as_service("identity", Claims(actor="identity:auth0")) as conn:
+                row = conn.execute(
+                    "select u.auth0_sub, o.auth0_org_id from users u, organizations o"
+                    " where u.id = %s and o.id = %s",
+                    [user_id, org_id],
+                ).fetchone()
+            if row is None or not row["auth0_org_id"]:
+                return
+            sub, auth0_org = str(row["auth0_sub"]), str(row["auth0_org_id"])
+            if status == "active":
+                self._auth0.add_member(auth0_org, sub)
+                self._auth0.assign_role(auth0_org, sub, role)
+                if role in {"admin", "super_admin"}:
+                    self._auth0.set_app_metadata(sub, {"privileged": True})
+            else:
+                if status in {"suspended", "removed"}:
+                    self._auth0.remove_member(auth0_org, sub)
+                self._auth0.revoke_user_sessions(sub)
+        except Auth0Error as exc:
+            log.warning("Auth0 sync for membership change deferred: %s", type(exc).__name__)
+
+    def _admin_cascade(
+        self, conn: psycopg.Connection[Row], p: Principal, target: Row, step: Transition
+    ) -> list[str]:
+        """R-17 effects of an admin decision on the workspace's tenants, in the same transaction:
+        - suspend or remove (workspace -> frozen): disable the Admin Code and suspend active tenants with reason
+          `workspace_frozen` (R-17.1). Removal also starts the 30-day decision window (R-17.3): `frozen_at` is
+          that window's start, read by `destruction.Lifecycle.tick` to seal (R-17.4). A suspension does not start
+          it, so a suspended admin's workspace is never sealed on the clock.
+        - reactivate (workspace frozen -> active): restore only the `workspace_frozen` tenants; the Admin Code stays
+          disabled until the admin rotates it (R-17.2).
+        Returns the user IDs whose membership changed, for the Auth0 mirror after commit."""
+        ws = target["workspace_id"]
+        if step.action in {"remove", "remove_suspended"}:
+            conn.execute(
+                "update workspaces set frozen_at = coalesce(frozen_at, now()) where id = %s", [ws]
+            )
+        if step.action == "reactivate":
+            conn.execute("update workspaces set frozen_at = null where id = %s", [ws])
+        if step.action not in {"suspend", "remove", "remove_suspended", "reactivate"}:
+            return []
+        with _system_step(conn, p.user_id):
+            if step.action == "reactivate":
+                changed = restore_cascade_suspended(conn, ws)
+                audit_action = "workspace.tenants_restored"
+            else:
+                changed = cascade_suspend_tenants(conn, ws)
+                audit_action = "workspace.tenants_suspended"
+            if changed:
+                lmqa_audit.append(
+                    conn,
+                    org_id=target["org_id"],
+                    workspace_id=ws,
+                    action=audit_action,
+                    target_type="workspace",
+                    target_id=ws,
+                    payload={
+                        "count": len(changed),
+                        "state_reason": "workspace_frozen",
+                        "admin_membership_id": str(target["id"]),
+                    },
+                )
+        return changed
+
+    def decide_admin(
+        self, p: Principal, membership_id: str, action: str, *, owner_linked: bool = False
+    ) -> dict[str, Any]:
         sa = p.membership
         assert sa is not None
-        route = Machine.load("admin_membership").action(action)
-        if route is None:
+        if route_step("admin_membership", action, "") is None:
             raise NotFound("Unknown action.")
+        if owner_linked and action != "approve":
+            raise BadRequest("owner_linked is declared only when approving an admin.")
         with self._db.as_service("identity", p) as conn:
             target = conn.execute(
                 "select m.id, m.user_id, m.org_id, m.workspace_id, m.role, m.status, w.status as workspace_status"
@@ -673,11 +1032,21 @@ class IdentityService:
                 " where m.id = %s and m.org_id = %s and m.role = 'admin' for update of m",
                 [membership_id, sa.org_id],
             ).fetchone()
-            target, status = self._decide(conn, p, target, "admin_membership", action, "Admin")
-            assert route.workspace_status is not None
+            if owner_linked and target is not None:
+                self._check_owner_linked(conn, p, target)
+            target, step = self._decide(conn, p, target, "admin_membership", action, "Admin")
+            if owner_linked:
+                conn.execute(
+                    "update memberships set owner_linked = true where id = %s", [target["id"]]
+                )
+            assert step.workspace_status is not None
             _move_workspace(
-                conn, target["workspace_id"], target["workspace_status"], route.workspace_status
+                conn, target["workspace_id"], target["workspace_status"], step.workspace_status
             )
+            cascaded = self._admin_cascade(conn, p, target, step)
+            payload: dict[str, Any] = {"workspace_id": str(target["workspace_id"])}
+            if action == "approve":
+                payload["owner_linked"] = owner_linked  # R-9.1: the approval is linked to the flag
             lmqa_audit.append(
                 conn,
                 org_id=sa.org_id,
@@ -685,9 +1054,20 @@ class IdentityService:
                 action=f"admin.{action}",
                 target_type="membership",
                 target_id=membership_id,
-                payload={"workspace_id": str(target["workspace_id"])},
+                payload=payload,
             )
-        return {"id": membership_id, "status": status, "workspace_status": route.workspace_status}
+        if action == "approve":
+            self._provision_after(sa.org_id, target["workspace_id"])
+        self._auth0_sync(target["user_id"], sa.org_id, "admin", step.to_status)
+        tenant_status = "active" if step.workspace_status == "active" else "suspended"
+        # 8.6 step 3 for every cascaded tenant; the database already decided
+        for user_id in cascaded:
+            self._auth0_sync(user_id, sa.org_id, "tenant", tenant_status)
+        return {
+            "id": membership_id,
+            "status": step.to_status,
+            "workspace_status": step.workspace_status,
+        }
 
     # ------------------------------------------------------------------ Admin: Manage Tenants
     def list_members(self, p: Principal) -> list[dict[str, Any]]:
@@ -719,7 +1099,7 @@ class IdentityService:
                 " where id = %s and workspace_id = %s and role = 'tenant' for update",
                 [membership_id, admin.workspace_id],
             ).fetchone()
-            _, status = self._decide(conn, p, target, "tenant_membership", action, "Member")
+            target, step = self._decide(conn, p, target, "tenant_membership", action, "Member")
             lmqa_audit.append(
                 conn,
                 org_id=admin.org_id,
@@ -729,4 +1109,5 @@ class IdentityService:
                 target_type="membership",
                 target_id=membership_id,
             )
-        return {"id": membership_id, "status": status}
+        self._auth0_sync(target["user_id"], admin.org_id, "tenant", step.to_status)
+        return {"id": membership_id, "status": step.to_status}

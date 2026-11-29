@@ -138,7 +138,7 @@ def collect(*, probe_servers: bool) -> dict[str, dict[str, str]]:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     parser.add_argument("--servers", action="store_true", help="also probe the running servers")
     parser.add_argument("--check", action="store_true", help="exit 1 if the ledger is out of date")
     args = parser.parse_args()

@@ -226,7 +226,7 @@ def sentences(
     tag_format: str = TAG_FORMAT,
 ) -> Sentence:
     """A sentence of plain words with zero or more numbers mixed in and zero or more citation tags before the stop."""
-    words = draw(st.lists(st.sampled_from(_WORDS), min_size=1, max_size=10))
+    words: list[str] = draw(st.lists(st.sampled_from(_WORDS), min_size=1, max_size=10))
     numbers = draw(st.lists(_NUMBERS, max_size=max_numbers))
     for num in numbers:
         words.insert(draw(st.integers(0, len(words))), num)
@@ -275,7 +275,7 @@ def audit_event_sequences(
     org = _uid(6, draw(st.integers(1, 3)))
     workspace = draw(st.none() | st.integers(1, 3).map(lambda n: _uid(7, n)))
     t = draw(st.datetimes(min_value=_EPOCH.replace(tzinfo=None), timezones=st.just(UTC)))
-    events = []
+    events: list[AuditEvent] = []
     for i in range(draw(st.integers(min_size, max_size))):
         t += timedelta(milliseconds=draw(st.integers(0, 60_000)))
         outcome = draw(st.sampled_from(("allow", "deny", "error")))
@@ -326,7 +326,7 @@ def timed_attempt_sequences(
     """Attempts in time order (gaps of 0 to `max_gap_seconds`, ties allowed) spread over up to `keys` keys."""
     t = draw(st.datetimes(min_value=_EPOCH.replace(tzinfo=None), timezones=st.just(UTC)))
     pool = [f"key-{n}" for n in range(1, keys + 1)]
-    attempts = []
+    attempts: list[Attempt] = []
     for _ in range(draw(st.integers(min_size, max_size))):
         t += timedelta(seconds=draw(st.integers(0, max_gap_seconds)))
         attempts.append(Attempt(t, draw(st.sampled_from(pool)), draw(st.booleans())))

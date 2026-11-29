@@ -4,8 +4,8 @@ import { ClipboardCheck } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 
 import { Alert, Button, EmptyState, Modal, PageHeader, Spinner, StatusBadge } from "@/components/ui";
+import { LocalTime } from "@/components/local-time";
 import { api, errorMessage } from "@/lib/api-client";
-import { formatDate } from "@/lib/format";
 
 interface ReviewRow {
   id: string;
@@ -64,8 +64,8 @@ export function Reviews() {
             {rows.map((r) => (
               <tr key={r.id} className="border-t border-ink-100">
                 <td className="py-2">{KIND_LABEL[r.kind] ?? r.kind}</td>
-                <td>{formatDate(r.created_at)}</td>
-                <td className={overdue(r) ? "font-medium text-rose-700" : ""}>{formatDate(r.due_at)}{overdue(r) ? " (overdue)" : ""}</td>
+                <td><LocalTime iso={r.created_at} /></td>
+                <td className={overdue(r) ? "font-medium text-rose-700" : ""}><LocalTime iso={r.due_at} />{overdue(r) ? " (overdue)" : ""}</td>
                 <td><StatusBadge status={r.state} /></td>
                 <td className="text-right">{r.state === "open" && <Button variant="secondary" onClick={() => { setClosing(r); }}>Close</Button>}</td>
               </tr>

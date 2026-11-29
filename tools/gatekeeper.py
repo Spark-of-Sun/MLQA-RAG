@@ -427,7 +427,7 @@ def check_features(path: Path = FEATURES_FILE) -> int:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     sub = parser.add_subparsers(dest="cmd", required=True)
     g = sub.add_parser("gate")
     g.add_argument("--stage", type=int, default=None)

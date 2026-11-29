@@ -69,6 +69,16 @@ description = "Originals in the S3-compatible object store with application-leve
 gates = ["G4.1", "G4.11"]
 enabled = false
 
+[feature.ingest_queue]
+description = "Procrastinate ingestion worker with signed job envelopes and per-workspace fair-share slots, replacing the in-process thread pool (DEV-23)"
+gates = ["G4.7", "G4.8"]
+enabled = false
+
+[feature.answer_cache]
+description = "Scoped answer cache in Valkey, keyed by scope hash and ledger chunk set, re-validated on every hit (R-37)"
+gates = ["G6.5"]
+enabled = false
+
 # --- Frozen MVP-only features (DEV-21, KD-13) ------------------------------------------------------------------
 # Not in the design. Kept, not deleted, until Q-04 (and Q-39 for chats) is answered. `pending` lists the open
 # questions: the gatekeeper rejects `enabled = true` while `pending` is non-empty, whatever the attestations say.

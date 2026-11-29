@@ -91,11 +91,12 @@ def data_path(item: dict[str, Any]) -> Path:
 
 
 def _get(client: httpx.Client, url: str, **kw: Any) -> httpx.Response:
-    for attempt in range(4):
-        response = client.get(url, follow_redirects=True, timeout=120, **kw)
+    response = client.get(url, follow_redirects=True, timeout=120, **kw)
+    for attempt in range(3):
         if response.status_code < 500 and response.status_code != 429:
             break
-        time.sleep(2**attempt)  # 1s, 2s, 4s, 8s
+        time.sleep(2**attempt)  # 1s, 2s, 4s
+        response = client.get(url, follow_redirects=True, timeout=120, **kw)
     response.raise_for_status()
     time.sleep(0.2)  # polite to public servers (EDGAR allows 10 requests per second)
     return response
@@ -112,7 +113,7 @@ def pdf_info(body: bytes) -> tuple[int, bool]:
     sample = reader.pages[: min(3, pages)]
     for page in sample:
         try:
-            xobjects = page.get("/Resources", {}).get("/XObject") or {}
+            xobjects: Any = page.get("/Resources", {}).get("/XObject") or {}
             xobjects = xobjects.get_object() if hasattr(xobjects, "get_object") else xobjects
             if any(xobjects[k].get_object().get("/Subtype") == "/Image" for k in xobjects):
                 imaged += 1

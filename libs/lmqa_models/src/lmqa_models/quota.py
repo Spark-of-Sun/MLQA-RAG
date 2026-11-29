@@ -35,7 +35,7 @@ import os
 import threading
 import time
 from collections import deque
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -338,7 +338,7 @@ def current_question() -> int | None:
 
 
 @contextmanager
-def question(tracker: QuotaTracker | None) -> Iterator[int]:
+def question(tracker: QuotaTracker | None) -> Generator[int]:
     """Number one question; every model and embedding call inside the block starts on that question's key."""
     n = tracker.next_question() if tracker is not None else next(_untracked_questions)
     token = _question.set(n)

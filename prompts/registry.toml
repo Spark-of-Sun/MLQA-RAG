@@ -1,22 +1,78 @@
-# Prompt registry (blueprint 11.5, 11.7). The generation service loads these files and records the SHA-256 of
-# the assembled prompt set with every query and in its audit event.
+# Prompt registry (blueprint 11.5, 11.7, R-49). The repository is the source of truth: every file under
+# prompts/templates and prompts/few_shot_examples is listed here with the SHA-256 of its exact bytes
+# (`sha256sum prompts/<file>`). The generation service refuses to load when a digest differs, when a template is
+# not listed, or when a live prompt pins no model. Changing a template: bump `version` and pin the new digest in
+# the same change. `models` pins the model labels (provider-prefixed except Gemini, e.g. "groq:llama-3.3-70b") a
+# version may be sent to; configured models outside the pin are skipped. Changing a pin also bumps the version.
+# The SHA-256 of the assembled answer, streamed-answer and query prompts is recorded with every query.
+
 [answer]
-version = 3
+version = 6
 system = "templates/answer.md"
+system_sha256 = "baa457e4745d109b6d99f15b4d0bf58d7df53164556e52cbbd3047d001d63c7d"
 few_shot = "few_shot_examples/answer.md"
+few_shot_sha256 = "71adba6e7ab810f131e9ed4052ac7d52bc4cdba51733a95248e622baf40de302"
+models = [
+  "gemini-4-hydrogen",
+  "gemini-3.8-flash",
+  "gemini-3.6-flash",
+  "gemini-3-flash-preview",
+  "gemini-2.5-flash",
+  "gemini-3.5-flash-lite",
+  "gemini-3.1-flash-lite",
+  "gemini-2.5-flash-lite",
+]
 
-[verify]
-version = 2
-system = "templates/verify.md"
+[answer_stream]
+version = 4
+system = "templates/answer_stream.md"
+system_sha256 = "2d78f28c5c8d9b2aaf1fdeb4f69bcd62c6e668c6e2eca541fe47366233051af2"
+models = [
+  "gemini-4-hydrogen",
+  "gemini-3.8-flash",
+  "gemini-3.6-flash",
+  "gemini-3-flash-preview",
+  "gemini-2.5-flash",
+  "gemini-3.5-flash-lite",
+  "gemini-3.1-flash-lite",
+  "gemini-2.5-flash-lite",
+]
 
+# Query planning: frozen with `chats` (KD-13, DEV-21) and not on the query path. Used only by offline evaluation.
 [query]
 version = 2
 system = "templates/query.md"
+system_sha256 = "24aff383bf582735e2d796f29d0960782eafa36712d41efa4b2903eae1553ca1"
+models = [
+  "gemini-3.5-flash-lite",
+  "gemini-3.1-flash-lite",
+  "gemini-2.5-flash-lite",
+]
 
+# LLM re-ranking: frozen with `llm_reranker` (DEV-21).
 [rerank]
 version = 1
 system = "templates/rerank.md"
+system_sha256 = "ca0c6086c21c6397eac9413a0f7b76ca63f2aa6678e2595bd4a331c512dc6d01"
+models = [
+  "gemini-2.5-flash-lite",
+  "gemini-3.1-flash-lite",
+  "gemini-3.5-flash-lite",
+]
 
-[answer_stream]
-version = 1
-system = "templates/answer_stream.md"
+# V6 entailment while FEATURE_PINNED_NLI_VALIDATOR is off (contracts/features.toml: "MVP: LLM entailment that can
+# only remove"; generation.entailment). One claim per request, the answer chain tried weakest first.
+[verify]
+version = 4
+system = "templates/verify.md"
+system_sha256 = "67b215b812df0624c114a20bd5cb49f481ff222dd03eb144011f659a7e4aef8e"
+models = [
+  "gemini-4-hydrogen",
+  "gemini-3.8-flash",
+  "gemini-3.6-flash",
+  "gemini-3-flash-preview",
+  "gemini-2.5-flash",
+  "gemini-3.5-flash-lite",
+  "gemini-3.1-flash-lite",
+  "gemini-2.5-flash-lite",
+]

@@ -9,6 +9,10 @@ Two audiences (design 8.2, DEV-10): `main` carries the Auth0 Organization of the
 `AUTH0_ORGANIZATIONS=on`, a `main` token without `org_id` is refused; `onboarding` is for people who have no
 organization yet, so an `onboarding` token that carries an `org_id` is always refused. The post-login Action denies
 both cases at Auth0 as well.
+
+The token must also come from an allowed client (`azp`, R-22.2). After the principal is resolved, the gateway compares
+the token's `org_id` with the membership's Auth0 Organization (`check_membership_org`, R-22.4) and denies and alerts
+on a role claim that differs from the database role (`role_claim_mismatch`, R-20.7, Q-10).
 """
 
 from __future__ import annotations
@@ -43,6 +47,46 @@ class Claims:
     role_claim: str | None = (
         None  # only compared with the database role; a mismatch is denied and alerted
     )
+    # The Auth0 client the token was issued to; checked against the allowed clients.
+    azp: str | None = None
+
+
+def check_azp(azp: object, allowed: frozenset[str]) -> None:
+    """R-22.2: `azp` must be an allowed client. No configured client means the check is off (local tests)."""
+    if allowed and (not isinstance(azp, str) or azp not in allowed):
+        raise Unauthorized("azp")
+
+
+def check_membership_org(token_org: str | None, membership_org: str | None) -> None:
+    """R-22.4: a token's `org_id` must equal the Auth0 Organization of the caller's membership.
+
+    `membership_org` is `organizations.auth0_org_id` of the resolved membership, or None when the caller has no
+    membership or the organization has no Auth0 Organization. A token without `org_id` passes here: whether one is
+    required is `check_organization`'s rule (AUTH0_ORGANIZATIONS), applied at verification."""
+    if token_org is None:
+        return
+    if membership_org is None or token_org != membership_org:
+        raise Unauthorized("organization mismatch")
+
+
+def role_claim_mismatch(role_claim: str | None, db_role: str | None) -> bool:
+    """R-20.6/7 (Q-10): the token's role claim is a routing hint; it is never used to authorize. A claim that
+    differs from the database role (including a claim when the database has no membership) is a mismatch."""
+    if role_claim is None:
+        return False
+    return role_claim.strip().lower() != (db_role or "")
+
+
+def auth_time_of(claims: dict[str, object], ns: str) -> int | None:
+    """The verified token's authentication time in seconds: the standard `auth_time`, else `<ns>/auth_time`.
+
+    Auth0 puts `auth_time` in ID tokens only; the post-login Action adds `<ns>/auth_time` to the access token.
+    Only an integer counts (a bool or a string does not), so a malformed value means "not fresh"."""
+    for name in ("auth_time", f"{ns}/auth_time"):
+        value = claims.get(name)
+        if isinstance(value, int) and not isinstance(value, bool):
+            return value
+    return None
 
 
 def check_organization(audience: str, org_id: object, *, required: bool) -> None:
@@ -98,7 +142,10 @@ class TokenVerifier:
         amr = claims.get(f"{ns}/amr") or claims.get("amr") or []
         org = claims.get("org_id") or claims.get(f"{ns}/org_id")
         check_organization(audience, org, required=self._s.auth0_organizations)
-        auth_time = claims.get("auth_time")
+        azp = claims.get("azp") or claims.get("client_id")
+        check_azp(azp, self._s.auth0_allowed_clients)
+        auth_time = auth_time_of(claims, ns)
+        role = claims.get(f"{ns}/role")
         return Claims(
             sub,
             email if isinstance(email, str) else None,
@@ -107,8 +154,9 @@ class TokenVerifier:
             auth_strength=normalize(strength),
             amr=tuple(str(a) for a in amr) if isinstance(amr, list) else (),
             authenticator=str(claims.get(f"{ns}/authenticator") or "") or None,
-            auth_time=int(auth_time) if isinstance(auth_time, int) else None,
-            role_claim=str(claims.get(f"{ns}/role")) if claims.get(f"{ns}/role") else None,
+            auth_time=auth_time,
+            role_claim=str(role) if role else None,
+            azp=azp if isinstance(azp, str) else None,
         )
 
     def userinfo(self, token: str) -> tuple[str | None, str | None]:

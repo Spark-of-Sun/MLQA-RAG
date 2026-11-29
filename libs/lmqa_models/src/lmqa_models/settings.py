@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+import re
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from urllib.parse import quote
@@ -17,8 +19,9 @@ from lmqa_models.quota import (
     tracker_for,
 )
 
+_PEPPER_KEY = re.compile(r"CODE_PEPPER_V[0-9]+")  # join-code pepper versions (R-16.2)
 EMBEDDING_DIM = 768  # fixed by the schema: chunks.embedding vector(768)
-# Answer and verification chain on the Gemini free tier: the strongest models first (about 20 requests a day each),
+# Answer chain on the Gemini free tier: the strongest models first (about 20 requests a day each),
 # then the Flash-Lite models (about 500 a day each) so answers keep working when the daily quotas run out. Each model
 # is tried on every key (GEMINI_API_KEYS) before the next model.
 DEFAULT_MODEL = "gemini-4-hydrogen"
@@ -38,14 +41,34 @@ DEFAULT_QUERY_FALLBACK_MODELS = ("gemini-3.1-flash-lite", "gemini-2.5-flash-lite
 # Embeddings: each model has its own daily quota. Passages are embedded with the first model that has quota left,
 # and a document always uses one model throughout; search embeds the question with every model in use.
 DEFAULT_EMBEDDING_FALLBACK_MODELS = ("gemini-embedding-2",)
+# Self-hosted default (KD-5, pending Q-06): 768 dimensions, so it fits chunks.embedding vector(768) without a migration.
+DEFAULT_LOCAL_EMBEDDING_MODEL = "BAAI/bge-base-en-v1.5"
+EMBEDDING_PROVIDERS = ("local", "gemini")
 # RERANK_MODEL=llm: the answer models score passages instead of a local cross-encoder. By default they are tried in
 # reverse order (Flash-Lite first, the strongest last), so re-ranking spends the high-quota models and leaves the
 # strong models' small daily quota for answers. A shorter timeout: a slow model is skipped instead of stalling search.
 LLM_RERANK = "llm"
 RERANK_TIMEOUT_SECONDS = 20.0
+# Hard output cap per model call (§10.4, §11.3, DEV-31): LLM_MAX_OUTPUT_TOKENS may lower it, never raise it.
+MAX_OUTPUT_TOKENS_CAP = 1500
+log = logging.getLogger(__name__)
+_warned: set[str] = set()
 
 
-# Answer providers (blueprint 11.8 provider boundary). Embeddings always use Gemini (GEMINI_EMBEDDING_MODEL).
+@dataclass(frozen=True)
+class OrgLLM:
+    """One organization's answer provider (R-50.1, DEV-31): its provider, the models of that provider tried in order
+    (same-provider fallback, for quota), the cross-provider fallbacks it opted into, its own keys and its prompt
+    token budget. `keys` empty: the provider's global key setting; `budget_tokens` None: LLM_CONTEXT_BUDGET."""
+
+    provider: str
+    models: tuple[str, ...]
+    fallbacks: tuple[tuple[str, str], ...] = ()
+    keys: tuple[str, ...] = field(default=(), repr=False)
+    budget_tokens: int | None = None
+
+
+# Answer providers (blueprint 11.8 provider boundary). Embeddings: see embedding_provider_for (self-hosted default).
 # kind: the wire protocol. base: default endpoint, overridable with <PROVIDER>_BASE_URL. key: the API key setting.
 PROVIDERS: dict[str, dict[str, str | None]] = {
     "gemini": {
@@ -114,6 +137,9 @@ class Settings:
     auth0_audience_onboarding: str | None = None  # API `onboarding`: organization denied
     auth0_organizations: bool = False  # AUTH0_ORGANIZATIONS=on: `main` tokens must carry an org_id
     auth0_claims_namespace: str = "https://claims.onekami.site"
+    # Clients whose tokens the Gateway accepts (`azp`, R-22.2): the BFF, the auth harness and AUTH0_ALLOWED_CLIENTS.
+    # Empty means no client is configured and `azp` is not checked (local tests with a fake verifier).
+    auth0_allowed_clients: frozenset[str] = frozenset()
 
     # PostgreSQL: one container; roles lmqa_owner, lmqa_app and one svc_* role per service (no BYPASSRLS role)
     db_host: str = "localhost"
@@ -128,6 +154,8 @@ class Settings:
     # Join codes (blueprint 7.6)
     code_pepper_id: str = "v1"
     code_pepper: str | None = None
+    # Every configured version (CODE_PEPPER_V<n>), so codes hashed under an older version still verify.
+    code_peppers: tuple[tuple[str, str], ...] = field(default=(), repr=False)
 
     # Answer models (blueprint 11.8 provider boundary); embeddings stay on Gemini
     gemini_api_key: str | None = None  # the first of gemini_api_keys
@@ -140,8 +168,12 @@ class Settings:
     quota_file: Path = ROOT / "data" / "usage" / "quota.json"
     llm_provider: str = "gemini"
     llm_model: str = DEFAULT_MODEL
-    # Each entry is a model of llm_provider, or "provider:model" for another provider.
+    # The resolved chain after the primary: models of llm_provider, or "provider:model". Loaded from the "*" entry of
+    # LLM_ORG_MODELS / LLM_ORG_FALLBACKS (not a global setting any more); requests use `for_org(org_id)`.
     llm_fallback_models: tuple[str, ...] = DEFAULT_FALLBACK_MODELS
+    # Per-organization provider, models, cross-provider fallbacks, keys and budget (pairs org_id -> OrgLLM; "*"
+    # matches every org). Empty: every organization uses the fields above, same provider only.
+    llm_orgs: tuple[tuple[str, OrgLLM], ...] = ()
     llm_keys: tuple[
         tuple[str, str], ...
     ] = ()  # provider -> API key (pairs, so the dataclass stays hashable)
@@ -150,13 +182,22 @@ class Settings:
         None  # unset: the provider's default (some reasoning models accept no other)
     )
     llm_thinking_level: str | None = "low"  # Gemini only
-    llm_max_output_tokens: int = 8192
+    llm_max_output_tokens: int = MAX_OUTPUT_TOKENS_CAP
     llm_timeout_seconds: float = 40.0
+    # Prompt tokens are counted by the provider's own counter (Gemini countTokens, Anthropic count_tokens) before
+    # sending; off, or when the counter is unavailable, a conservative estimate is used (R-45.1).
+    llm_token_count: bool = True
+    # Guarded compression of verbose prose chunks that would otherwise be dropped for the budget (R-45.4).
+    llm_compression: bool = True
     embedding_model: str = "gemini-embedding-001"
     embedding_fallback_models: tuple[str, ...] = DEFAULT_EMBEDDING_FALLBACK_MODELS
+    # Embedding provider boundary (R-50 criterion 4, KD-5): self-hosted ("local") unless an organization is configured
+    # for the third-party provider in EMBEDDING_ORG_PROVIDERS (pairs org_id -> provider; "*" matches every org).
+    embedding_provider: str = "local"
+    local_embedding_model: str = DEFAULT_LOCAL_EMBEDDING_MODEL
+    embedding_org_providers: tuple[tuple[str, str], ...] = ()
     query_model: str | None = DEFAULT_QUERY_MODEL  # None: query planning uses the answer chain
     query_fallback_models: tuple[str, ...] = DEFAULT_QUERY_FALLBACK_MODELS
-    verify_entailment: bool = True
 
     # RAG (blueprint 11.3, 11.4)
     retrieval_top_k: int = 12  # passages kept for the answer, at most
@@ -248,8 +289,53 @@ class Settings:
         return dict(self.llm_base_urls).get(provider) or PROVIDERS.get(provider, {}).get("base")
 
     @property
+    def output_cap(self) -> int:
+        """Maximum output tokens for any model call: LLM_MAX_OUTPUT_TOKENS, never above 1,500 (DEV-31)."""
+        return max(1, min(self.llm_max_output_tokens, MAX_OUTPUT_TOKENS_CAP))
+
+    def org_llm(self, org_id: str | None) -> tuple[str, OrgLLM]:
+        """(entry, config) for an organization: its own entry, else "*", else the fields of this Settings with
+        cross-provider entries removed (they need an explicit LLM_ORG_FALLBACKS entry)."""
+        orgs = dict(self.llm_orgs)
+        key = str(org_id).lower() if org_id is not None else None
+        if key is not None and key in orgs:
+            return key, orgs[key]
+        if "*" in orgs:
+            return "*", orgs["*"]
+        same = tuple(m for p, m in self.llm_chain if p == self.llm_provider)
+        return "*", OrgLLM(self.llm_provider, same)
+
+    def for_org(self, org_id: str | None) -> Settings:
+        """These settings with the organization's provider, model chain, keys and budget (R-50.1). The chain is the
+        organization's same-provider models, then only the cross-provider fallbacks it configured (DEV-31)."""
+        _, org = self.org_llm(org_id)
+        rest = [f"{org.provider}:{m}" for m in org.models[1:]]
+        rest += [f"{p}:{m}" for p, m in org.fallbacks]
+        kw: dict[str, object] = {
+            "llm_provider": org.provider,
+            "llm_model": org.models[0] if org.models else "",
+            "llm_fallback_models": tuple(rest),
+            "llm_max_output_tokens": self.output_cap,
+        }
+        if org.budget_tokens:
+            kw["context_budget_tokens"] = org.budget_tokens
+        if org.keys and org.provider == "gemini":
+            kw["gemini_api_key"], kw["gemini_api_keys"] = org.keys[0], org.keys
+        elif org.keys:
+            kw["llm_keys"] = tuple({**dict(self.llm_keys), org.provider: org.keys[0]}.items())
+        return replace(self, **kw)  # type: ignore[arg-type]
+
+    @property
     def embedding_models(self) -> list[str]:
         return list(dict.fromkeys([self.embedding_model, *self.embedding_fallback_models]))
+
+    def embedding_provider_for(self, org_id: str | None) -> str:
+        """The organization's embedding provider: its EMBEDDING_ORG_PROVIDERS entry, else the "*" entry, else
+        EMBEDDING_PROVIDER (default "local", self-hosted; no document text leaves the machine)."""
+        configured = dict(self.embedding_org_providers)
+        if org_id is not None and str(org_id).lower() in configured:
+            return configured[str(org_id).lower()]
+        return configured.get("*", self.embedding_provider)
 
     def planner_settings(self) -> Settings | None:
         """Settings for the query-planning client: the query model and its fallbacks, then the answer chain."""
@@ -320,6 +406,13 @@ def _int(env: dict[str, str], key: str, default: int) -> int:
         raise ConfigError(f"{key} must be an integer") from exc
 
 
+def allowed_clients(env: dict[str, str]) -> frozenset[str]:
+    """Auth0 client IDs whose access tokens the Gateway accepts (`azp`, R-22.2). Placeholders count as unset."""
+    ids = [_secret(env, k) for k in ("AUTH0_CLIENT_ID_BFF", "AUTH0_CLIENT_ID_HARNESS")]
+    ids += [c.strip() for c in (_secret(env, "AUTH0_ALLOWED_CLIENTS") or "").split(",")]
+    return frozenset(c for c in ids if c)
+
+
 def _models(env: dict[str, str], key: str, default: tuple[str, ...]) -> tuple[str, ...]:
     """A comma-separated model list; unset or empty means the default, `none` means no fallbacks."""
     value = (env.get(key) or "").strip()
@@ -337,6 +430,188 @@ def _float(env: dict[str, str], key: str, default: float) -> float:
         raise ConfigError(f"{key} must be a number") from exc
 
 
+def _embedding_provider(value: str) -> str:
+    provider = value.strip().lower()
+    if provider not in EMBEDDING_PROVIDERS:
+        raise ConfigError(f"embedding provider must be one of {', '.join(EMBEDDING_PROVIDERS)}")
+    return provider
+
+
+def parse_embedding_org_providers(raw: str) -> tuple[tuple[str, str], ...]:
+    """EMBEDDING_ORG_PROVIDERS: comma-separated `org_id=provider` entries; `*=provider` applies to every org."""
+    pairs: dict[str, str] = {}
+    for item in raw.split(","):
+        if not item.strip():
+            continue
+        org, sep, provider = item.partition("=")
+        if not sep or not org.strip():
+            raise ConfigError("EMBEDDING_ORG_PROVIDERS entries must be org_id=provider")
+        pairs[org.strip().lower()] = _embedding_provider(provider)
+    return tuple(sorted(pairs.items()))
+
+
+def _warn_once(message: str) -> None:
+    if message not in _warned:
+        _warned.add(message)
+        log.warning(message)
+
+
+def _org_pairs(env: dict[str, str], name: str) -> dict[str, str]:
+    """`org_id=value` entries, comma-separated; `*` matches every organization (as EMBEDDING_ORG_PROVIDERS)."""
+    pairs: dict[str, str] = {}
+    for item in (env.get(name) or "").split(","):
+        if not item.strip():
+            continue
+        org, sep, value = item.partition("=")
+        if not sep or not org.strip() or not value.strip():
+            raise ConfigError(f"{name} entries must be org_id=value")
+        pairs[org.strip().lower()] = value.strip()
+    return pairs
+
+
+def _provider_name(value: str, setting: str) -> str:
+    provider = value.strip().lower()
+    if provider not in PROVIDERS:
+        raise ConfigError(f"{setting}: provider must be one of: {', '.join(PROVIDERS)}")
+    return provider
+
+
+def _model_list(value: str) -> tuple[str, ...]:
+    return tuple(m.strip().removeprefix("models/") for m in value.split("|") if m.strip())
+
+
+def _fallback_list(value: str) -> tuple[tuple[str, str], ...]:
+    out: list[tuple[str, str]] = []
+    for entry in value.split("|"):
+        head, sep, model = entry.strip().partition(":")
+        if not entry.strip():
+            continue
+        if not sep or not model:
+            raise ConfigError("LLM_ORG_FALLBACKS entries must be provider:model, separated by |")
+        out.append((_provider_name(head, "LLM_ORG_FALLBACKS"), model.removeprefix("models/")))
+    return tuple(out)
+
+
+def _key_list(env: dict[str, str], value: str) -> tuple[str, ...]:
+    """LLM_ORG_KEYS values name the variables that hold the keys (`|`-separated), so no key sits in a mapping."""
+    keys: list[str] = []
+    for name in (n.strip() for n in value.split("|")):
+        if not name:
+            continue
+        key = _secret(env, name)
+        if not key:
+            raise ConfigError(f"LLM_ORG_KEYS names {name}, which is not set")
+        keys.append(key)
+    return tuple(dict.fromkeys(keys))
+
+
+def _budget(value: str) -> int:
+    try:
+        budget = int(value)
+    except ValueError as exc:
+        raise ConfigError("LLM_ORG_BUDGETS values must be integers") from exc
+    if budget < 1000:
+        raise ConfigError("LLM_ORG_BUDGETS values must be at least 1000 tokens")
+    return budget
+
+
+def _legacy_models(env: dict[str, str], provider: str, model: str) -> tuple[str, ...]:
+    """The "*" chain from the deprecated LLM_MODEL + LLM_FALLBACK_MODELS: same-provider entries only."""
+    raw = (env.get("LLM_FALLBACK_MODELS") or "").strip()
+    if not raw:
+        fallbacks = DEFAULT_FALLBACK_MODELS if provider == "gemini" else ()
+    elif raw.lower() in {"none", "off"}:
+        fallbacks = ()
+    else:
+        fallbacks = tuple(m.strip().removeprefix("models/") for m in raw.split(",") if m.strip())
+    same: list[str] = [model] if model else []
+    other: list[str] = []
+    for entry in fallbacks:
+        head, sep, rest = entry.partition(":")
+        if sep and head in PROVIDERS and rest:
+            if head == provider:
+                same.append(rest)
+            else:
+                other.append(entry)
+        else:
+            same.append(entry)
+    if raw:
+        chain = "|".join(dict.fromkeys(same))
+        _warn_once(
+            "LLM_FALLBACK_MODELS is deprecated and will be removed: it is read as "
+            f"LLM_ORG_MODELS=*={chain}. Set that and delete LLM_FALLBACK_MODELS."
+        )
+    if other:
+        _warn_once(
+            f"LLM_FALLBACK_MODELS entries for another provider are not used ({', '.join(other)}): cross-provider "
+            "fallback must be configured per organization in LLM_ORG_FALLBACKS (DEV-31)."
+        )
+    return tuple(dict.fromkeys(same))
+
+
+def parse_llm_orgs(
+    env: dict[str, str], provider: str, model: str
+) -> tuple[tuple[str, OrgLLM], ...]:
+    """Per-organization answer provider (R-50.1, DEV-31), from comma-separated `org_id=value` entries:
+
+    LLM_ORG_PROVIDERS  org=provider                       default: LLM_PROVIDER
+    LLM_ORG_MODELS     org=model|model|...                same-provider chain, primary first
+    LLM_ORG_FALLBACKS  org=provider:model|...             cross-provider fallback, only where listed
+    LLM_ORG_KEYS       org=ENV_VAR|ENV_VAR                variables holding the org's own keys
+    LLM_ORG_BUDGETS    org=tokens                         prompt token budget; default LLM_CONTEXT_BUDGET
+
+    An organization without an entry uses "*". A listed organization inherits "*" for models and keys only when
+    it uses the same provider, inherits the "*" budget, and never inherits "*" fallbacks."""
+    providers = {
+        o: _provider_name(v, "LLM_ORG_PROVIDERS")
+        for o, v in _org_pairs(env, "LLM_ORG_PROVIDERS").items()
+    }
+    models = {o: _model_list(v) for o, v in _org_pairs(env, "LLM_ORG_MODELS").items()}
+    fallbacks = {o: _fallback_list(v) for o, v in _org_pairs(env, "LLM_ORG_FALLBACKS").items()}
+    keys = {o: _key_list(env, v) for o, v in _org_pairs(env, "LLM_ORG_KEYS").items()}
+    budgets = {o: _budget(v) for o, v in _org_pairs(env, "LLM_ORG_BUDGETS").items()}
+    star_provider = providers.get("*", provider)
+    if "*" in models:
+        if (env.get("LLM_FALLBACK_MODELS") or "").strip():
+            _warn_once(
+                "LLM_FALLBACK_MODELS is ignored because LLM_ORG_MODELS has a * entry; delete it."
+            )
+        star_models = models["*"]
+    elif star_provider == provider:
+        star_models = _legacy_models(env, provider, model)
+    else:
+        raise ConfigError(
+            "LLM_ORG_PROVIDERS sets * to another provider: set LLM_ORG_MODELS=*=model|..."
+        )
+    star = OrgLLM(
+        star_provider, star_models, fallbacks.get("*", ()), keys.get("*", ()), budgets.get("*")
+    )
+    orgs = {"*": star}
+    for org in sorted({*providers, *models, *fallbacks, *keys, *budgets} - {"*"}):
+        p = providers.get(org, star.provider)
+        same = p == star.provider
+        if org not in models and not same:
+            raise ConfigError(f"LLM_ORG_MODELS needs an entry for an organization on {p}")
+        orgs[org] = OrgLLM(
+            p,
+            models.get(org) or star.models,
+            fallbacks.get(org, ()),
+            keys.get(org) or (star.keys if same else ()),
+            budgets.get(org, star.budget_tokens),
+        )
+    for org, cfg in orgs.items():
+        if org != "*" and not cfg.models:
+            raise ConfigError(f"no answer model for organization entry {org!r}: set LLM_ORG_MODELS")
+    return tuple(sorted(orgs.items()))
+
+
+def _output_tokens(env: dict[str, str]) -> int:
+    value = _int(env, "LLM_MAX_OUTPUT_TOKENS", MAX_OUTPUT_TOKENS_CAP)
+    if value > MAX_OUTPUT_TOKENS_CAP:
+        _warn_once(f"LLM_MAX_OUTPUT_TOKENS={value} is capped at {MAX_OUTPUT_TOKENS_CAP} (DEV-31)")
+    return max(1, min(value, MAX_OUTPUT_TOKENS_CAP))
+
+
 def _on(env: dict[str, str], key: str, default: bool = True) -> bool:
     value = (env.get(key) or "").strip().lower()
     return default if not value else value not in {"off", "false", "0", "no"}
@@ -345,19 +620,20 @@ def _on(env: dict[str, str], key: str, default: bool = True) -> bool:
 def load_settings() -> Settings:
     env = merged_env()
     thinking = env.get("LLM_THINKING_LEVEL", "low").strip().lower()
-    fallbacks = env.get("LLM_FALLBACK_MODELS")
     provider = (_secret(env, "LLM_PROVIDER") or "gemini").lower()
     if provider not in PROVIDERS:
         raise ConfigError(f"LLM_PROVIDER must be one of: {', '.join(PROVIDERS)}")
     model = (
         _secret(env, "LLM_MODEL") or (DEFAULT_MODEL if provider == "gemini" else "")
     ).removeprefix("models/")
-    if fallbacks is not None:
-        fallback_models = tuple(
-            m.strip().removeprefix("models/") for m in fallbacks.split(",") if m.strip()
-        )
-    else:  # the built-in list is Gemini models; other providers fall back only to what you list
-        fallback_models = DEFAULT_FALLBACK_MODELS if provider == "gemini" else ()
+    llm_orgs = parse_llm_orgs(env, provider, model)
+    # The base fields are the "*" entry, so code without an organization (doctor, offline tools) never gets a
+    # cross-provider chain that no organization configured.
+    star = dict(llm_orgs)["*"]
+    provider, model = star.provider, (star.models[0] if star.models else "")
+    fallback_models = tuple(f"{provider}:{m}" for m in star.models[1:]) + tuple(
+        f"{p}:{m}" for p, m in star.fallbacks
+    )
     keys = tuple(
         (name, value)
         for name, spec in PROVIDERS.items()
@@ -369,7 +645,7 @@ def load_settings() -> Settings:
     if value := _secret(env, "LLM_BASE_URL"):
         bases.setdefault("openai_compatible", value)
     rerank = (_secret(env, "RERANK_MODEL") or "BAAI/bge-reranker-v2-m3").strip()
-    keys = list(
+    gemini_keys = list(
         dict.fromkeys(
             k
             for k in [
@@ -379,7 +655,7 @@ def load_settings() -> Settings:
             if k and _secret({"k": k}, "k")
         )
     )
-    keys = [k.strip() for k in keys if k.strip()]
+    gemini_keys = [k.strip() for k in gemini_keys if k.strip()]
     limits = dict(DEFAULT_LIMITS)
     if extra := _secret(env, "MODEL_LIMITS"):
         try:
@@ -408,6 +684,7 @@ def load_settings() -> Settings:
         auth0_claims_namespace=env.get(
             "AUTH0_CLAIMS_NAMESPACE", "https://claims.onekami.site"
         ).rstrip("/"),
+        auth0_allowed_clients=allowed_clients(env),
         db_host=env.get("LMQA_DB_HOST", "localhost"),
         db_port=_int(env, "LMQA_DB_PORT", 5434),
         db_name=env.get("LMQA_DB_NAME", "lmqa"),
@@ -421,25 +698,40 @@ def load_settings() -> Settings:
         ),
         code_pepper_id=env.get("CODE_PEPPER_ID", "v1"),
         code_pepper=env.get(f"CODE_PEPPER_{env.get('CODE_PEPPER_ID', 'v1').upper()}"),
-        gemini_api_key=keys[0] if keys else None,
-        gemini_api_keys=tuple(keys),
+        code_peppers=tuple(
+            sorted(
+                (key.removeprefix("CODE_PEPPER_").lower(), value)
+                for key in env
+                if _PEPPER_KEY.fullmatch(key) and (value := _secret(env, key))
+            )
+        ),
+        gemini_api_key=gemini_keys[0] if gemini_keys else None,
+        gemini_api_keys=tuple(gemini_keys),
         model_limits=tuple(limits.items()),
         quota_tracking=_on(env, "QUOTA_TRACKING"),
         quota_file=Path(env.get("QUOTA_FILE", str(ROOT / "data" / "usage" / "quota.json"))),
         llm_provider=provider,
         llm_model=model,
         llm_fallback_models=fallback_models,
+        llm_orgs=llm_orgs,
         llm_keys=keys,
         llm_base_urls=tuple((k, v.rstrip("/")) for k, v in bases.items()),
         llm_temperature=temp,
         llm_thinking_level=None if thinking in {"", "off", "none"} else thinking,
-        llm_max_output_tokens=_int(env, "LLM_MAX_OUTPUT_TOKENS", 8192),
+        llm_max_output_tokens=_output_tokens(env),
         llm_timeout_seconds=float(env.get("LLM_TIMEOUT_SECONDS", "40")),
+        llm_token_count=(env.get("LLM_PROMPT_COUNTER") or "provider").strip().lower() != "estimate",
+        llm_compression=_on(env, "LLM_COMPRESSION"),
         embedding_model=env.get("GEMINI_EMBEDDING_MODEL", "gemini-embedding-001").removeprefix(
             "models/"
         ),
         embedding_fallback_models=_models(
             env, "GEMINI_EMBEDDING_FALLBACK_MODELS", DEFAULT_EMBEDDING_FALLBACK_MODELS
+        ),
+        embedding_provider=_embedding_provider(env.get("EMBEDDING_PROVIDER") or "local"),
+        local_embedding_model=env.get("LOCAL_EMBEDDING_MODEL") or DEFAULT_LOCAL_EMBEDDING_MODEL,
+        embedding_org_providers=parse_embedding_org_providers(
+            env.get("EMBEDDING_ORG_PROVIDERS", "")
         ),
         query_model=query_model,
         query_fallback_models=_models(
@@ -447,7 +739,6 @@ def load_settings() -> Settings:
             "QUERY_FALLBACK_MODELS",
             DEFAULT_QUERY_FALLBACK_MODELS if provider == "gemini" else (),
         ),
-        verify_entailment=_on(env, "VERIFY_ENTAILMENT"),
         retrieval_top_k=_int(env, "RETRIEVAL_TOP_K", 12),
         retrieval_prefetch=_int(env, "RETRIEVAL_PREFETCH", 100),
         retrieval_neighbors=_int(env, "RETRIEVAL_NEIGHBORS", 1),

@@ -371,7 +371,9 @@ def test_identity_approval_walks_the_workspace_through_provisioning(database: st
         svc = IdentityService(cfg, db)
         tag = uuid4().hex[:8]
         sa = svc.resolve(f"test|sa-{tag}", f"sa-{tag}@x.test", "SA")
-        org_id = svc.create_organization(sa, f"Org {tag}", "legal")["organization_id"]
+        org_id = svc.create_organization(sa, f"Org {tag}", "legal", "us-east-1", f"test-{tag}")[
+            "organization_id"
+        ]
         sa = svc.resolve(f"test|sa-{tag}", None, None)
         admin = svc.resolve(f"test|ad-{tag}", f"ad-{tag}@x.test", "Admin")
         tenant = svc.resolve(f"test|tn-{tag}", f"tn-{tag}@x.test", "Tenant")

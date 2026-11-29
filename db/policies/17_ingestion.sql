@@ -36,7 +36,9 @@ begin
     create policy ingest_delete on chunks for delete to svc_ingestion
         using (workspace_id = (select app_active_workspace()) and owner_id = (select app_user_id()));
     drop policy if exists ingest_cache on embedding_cache;
+    -- Per workspace (DEV-04, migration 0017): the uploader's workspace and its organization.
     create policy ingest_cache on embedding_cache for all to svc_ingestion
-        using (org_id = (select app_active_org())) with check (org_id = (select app_active_org()));
+        using (org_id = (select app_active_org()) and workspace_id = (select app_active_workspace()))
+        with check (org_id = (select app_active_org()) and workspace_id = (select app_active_workspace()));
 end
 $$;

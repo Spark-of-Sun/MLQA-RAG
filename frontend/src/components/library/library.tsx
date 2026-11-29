@@ -4,8 +4,10 @@ import { AlertTriangle, FileText, Lock, Share2, Trash2, UploadCloud, UserCheck, 
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { Alert, Badge, Card, ConfirmButton, EmptyState, PageHeader, Spinner, StatusBadge } from "@/components/ui";
+import { LocalTime } from "@/components/local-time";
 import { api, errorMessage } from "@/lib/api-client";
-import { formatBytes, timeAgo } from "@/lib/format";
+import { formatBytes } from "@/lib/format";
+import { uploadDocument } from "@/lib/upload";
 import type { DocumentRow, MemberRow } from "@/lib/types";
 
 const ACCEPT = ".pdf,.docx,.html,.htm,.xml,.txt,.md";
@@ -58,10 +60,13 @@ export function Library({
   isAdmin,
   workspaceVisibility,
   namedShares,
+  presignedUpload,
 }: {
   isAdmin: boolean;
   workspaceVisibility: boolean;
   namedShares: boolean;
+  /** The gateway reports `object_store`: upload through a presigned PUT (task 9.3). */
+  presignedUpload: boolean;
 }) {
   const audiences = AUDIENCES.filter(
     (a) => a.value === "private" || (a.value === "workspace" ? workspaceVisibility : namedShares),
@@ -126,13 +131,12 @@ export function Library({
     let ok = 0;
     for (const file of list) {
       setUploading(file.name);
-      const form = new FormData();
-      form.append("file", file);
-      form.append("visibility", isAdmin && workspaceVisibility && audience === "workspace" ? "workspace" : "private");
-      if (namedShares && isAdmin && audience === "members") for (const id of selected) form.append("share_with", id);
-      if (namedShares && !isAdmin && shareWithAdmin) form.append("share_with", "admin");
+      const shareWith: string[] = [];
+      if (namedShares && isAdmin && audience === "members") shareWith.push(...selected);
+      if (namedShares && !isAdmin && shareWithAdmin) shareWith.push("admin");
+      const visibility = isAdmin && workspaceVisibility && audience === "workspace" ? "workspace" : "private";
       try {
-        await api.upload("documents", form);
+        await uploadDocument(file, { visibility, shareWith }, presignedUpload);
         ok += 1;
       } catch (e) {
         setError(`${file.name}: ${errorMessage(e)}`);
@@ -349,7 +353,7 @@ export function Library({
                       )}
                     </td>
                     <td className="px-3 py-3 text-xs text-ink-600">{d.mine ? "You" : d.owner}</td>
-                    <td className="px-3 py-3 text-xs whitespace-nowrap text-ink-500">{timeAgo(d.created_at)}</td>
+                    <td className="px-3 py-3 text-xs whitespace-nowrap text-ink-500"><LocalTime iso={d.created_at} format="ago" empty="never" /></td>
                     <td className="px-5 py-3 text-right">
                       {(d.mine || (isAdmin && d.visibility === "workspace")) && (
                         <ConfirmButton label="Delete" variant="ghost" onConfirm={() => remove(d)} confirmLabel="Delete?" />

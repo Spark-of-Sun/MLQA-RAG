@@ -16,7 +16,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
 
-from identity.auth0_mgmt import Auth0Management, config_from_env
+from identity.auth0_mgmt import management_from_env
 from identity.destruction import (
     Lifecycle,
     org_delete_effect,
@@ -31,7 +31,7 @@ from identity.lifecycle import (
     smtp_from_env,
     successor_transfer_effect,
 )
-from identity.saga import OrganizationSaga
+from identity.saga import BACKOFF_BASE_SECONDS, MAX_ATTEMPTS, OrganizationSaga
 from identity.scope_admin import ScopeAdmin
 from lmqa_db import Claims, Database
 from lmqa_keys import KeyRing, provider_from_settings, provision_audit_keys
@@ -58,8 +58,7 @@ def build() -> dict[str, Any]:
     policy = load_policy()
     provider = provider_from_settings(region=env.get("AWS_REGION"))
     keyring = KeyRing(provider)
-    cfg = config_from_env(env)
-    auth0 = Auth0Management(cfg) if cfg and env.get("AUTH0_ORGANIZATIONS", "off") == "on" else None
+    auth0 = management_from_env(env)
     governance = GovernanceService(
         conn,
         policy,
@@ -87,6 +86,8 @@ def build() -> dict[str, Any]:
             provider,
             auth0,
             alias_prefix=env.get("KMS_ORG_KEY_ALIAS_PREFIX", "alias/lmqa-dev-org-"),
+            max_attempts=int(env.get("SAGA_MAX_ATTEMPTS") or MAX_ATTEMPTS),
+            backoff_base=float(env.get("SAGA_BACKOFF_SECONDS") or BACKOFF_BASE_SECONDS),
         ),
     }
 
@@ -100,11 +101,8 @@ def run_once(parts: dict[str, Any]) -> dict[str, Any]:
     }
     keys = provision_audit_keys(parts["conn"], parts["keyring"])
     out["audit_keys"] = {"created": keys.created, "failed": len(keys.failed)}
-    with parts["conn"]() as conn:
-        stuck = conn.execute(
-            "select id from provisioning_sagas where state = 'running' and updated_at < now() - interval '1 minute'"
-        ).fetchall()
-    out["sagas"] = [parts["saga"].resume(str(r["id"])).state for r in stuck]
+    # retries with exponential backoff and unfinished compensations (Q-31)
+    out["sagas"] = [parts["saga"].resume(saga_id).state for saga_id in parts["saga"].due()]
     return out
 
 

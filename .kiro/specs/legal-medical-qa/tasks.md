@@ -116,10 +116,10 @@ starting that task.
   - [x] 5.1 Auth0 configuration as code in `infra/auth0`
     - Organizations; `main` audience requires an organization and `onboarding` denies one; auth-strength names `passkey`, `webauthn_mfa`, `otp_mfa`, `password` in `lmqa_auth`; Management API credentials held only by identity-worker
     - _Requirements: 19, 21, 25; closes DEV-10, DEV-41_
-  - [ ] 5.2 Organization creation and provisioning saga
+  - [x] 5.2 Organization creation and provisioning saga
     - `create_organization` creates the organization `pending` and starts the saga; required `deployment_type` and `data_region`; retry with backoff and compensation on permanent failure (pending Q-31)
     - _Requirements: 12; closes DEV-16, DEV-40_
-  - [ ] 5.3 Join code generation, storage and verification
+  - [x] 5.3 Join code generation, storage and verification
     - Crockford Base32, 8-character lookup ID, Luhn mod 32 check; HMAC under a versioned pepper; lookup by ID and constant-time compare; rotation; uniform failure message with the true reason in audit; uses counted once per created membership
     - _Requirements: 16.1, 16.2, 16.5, 16.6, 16.8, 16.12_
   - [ ]* 5.4 Write property test for join code format
@@ -128,7 +128,7 @@ starting that task.
   - [ ]* 5.5 Write property test for code verification and rotation
     - **Property 12: Join code verification round trip and rotation**
     - **Validates: Requirements 16.2, 16.5, 16.6**
-  - [ ] 5.6 Move code-attempt limits and the per-lookup-ID breaker to Valkey (Q-33 defaults: 5 per user per 15 min, 20 per IP per hour, breaker 10 in 15 min)
+  - [x] 5.6 Move code-attempt limits and the per-lookup-ID breaker to Valkey (Q-33 defaults: 5 per user per 15 min, 20 per IP per hour, breaker 10 in 15 min)
     - _Requirements: 16.7; closes DEV-27 (identity part)_
   - [ ]* 5.7 Write property test for code-attempt limits
     - **Property 13: Code-attempt limits**
@@ -139,20 +139,20 @@ starting that task.
   - [ ]* 5.9 Write property test for code use counting
     - **Property 15: Code use counting**
     - **Validates: Requirements 16.12**
-  - [ ] 5.10 Onboarding flows
+  - [x] 5.10 Onboarding flows
     - Common onboarding entry; admin joins an organization; tenant joins a workspace; owner-linked admin identities; co-owner; SSO automatic membership; membership machines use §6.2 states and `remove`
     - _Requirements: 9, 11, 13, 14, 15, 26; closes DEV-17, DEV-19 (co-owner part)_
-  - [ ] 5.11 Lifecycle events and cascades: admin suspension moves active tenants to `suspended` with `workspace_frozen`
+  - [x] 5.11 Lifecycle events and cascades: admin suspension moves active tenants to `suspended` with `workspace_frozen`
     - _Requirements: 17; closes DEV-47_
   - [ ]* 5.12 Write property test for the suspension cascade
     - **Property 19: Suspension cascade**
     - **Validates: Requirements 17**
-  - [ ] 5.13 Per-role step-up in `contracts/authz-matrix.yaml` and a Gateway step-up decision (300 s, required strength) for code generation and rotation, approvals, removals, policy changes and governance approvals
+  - [x] 5.13 Per-role step-up in `contracts/authz-matrix.yaml` and a Gateway step-up decision (300 s, required strength) for code generation and rotation, approvals, removals, policy changes and governance approvals
     - _Requirements: 2.5, 24; closes DEV-29_
   - [ ]* 5.14 Write property test for the step-up decision
     - **Property 7: Step-up decision**
     - **Validates: Requirements 2.5, 24**
-  - [ ] 5.15 Frontend BFF sessions in Valkey by default with an opaque session ID; privileged 15 min idle / 8 h, tenants 30 min / 12 h
+  - [x] 5.15 Frontend BFF sessions in Valkey by default with an opaque session ID; privileged 15 min idle / 8 h, tenants 30 min / 12 h
     - _Requirements: 20, 21; closes DEV-11, DEV-28_
   - [ ]* 5.16 Write integration tests against the Auth0 test tenant: login, two audiences, step-up, Management API isolation, SSO
     - _Requirements: 19, 20, 21, 24, 25, 26, 27_
@@ -168,13 +168,13 @@ starting that task.
     - _Requirements: 29, 40, 83, 84; closes DEV-01_
   - [ ] 7.2 Remove the `gateway` exclusion from the import-linter contract and add contracts: no Qdrant client outside `lmqa_vectorstore`, no generative LLM client in the Validator
     - _Requirements: 84_
-  - [ ] 7.3 Context tokens and signer certificates in `lmqa_auth`
+  - [x] 7.3 Context tokens and signer certificates in `lmqa_auth`
     - `ContextTokenMinter.mint` from `principal_v` (`scope_hash`, `scope_version`, `pv`, `auth_strength`); KMS trust root and signer certificates; 60 s lifetime; `jti` replay store in Valkey for state-changing calls
     - _Requirements: 28.1, 28.3; closes DEV-12 (token part)_
   - [ ]* 7.4 Write property test for context tokens
     - **Property 20: Context token round trip and rejection**
     - **Validates: Requirements 28.1, 28.3**
-  - [ ] 7.5 Gateway token verification: check `azp`, `org_id` against the active membership, deny and alert on role-claim mismatch (Q-10)
+  - [x] 7.5 Gateway token verification: check `azp`, `org_id` against the active membership, deny and alert on role-claim mismatch (Q-10)
     - _Requirements: 22; closes DEV-30_
   - [ ] 7.6 Replace the in-process `Services` object with HTTP clients that send a Context_Token per call; Gateway DB access limited to `principal_v` and `audit_append`; scope taken only from the verified token and the database
     - _Requirements: 1.10, 28; closes DEV-12_
@@ -187,7 +187,7 @@ starting that task.
   - [ ]* 7.9 Write property test for indistinguishable 404s
     - **Property 8: Forbidden and out-of-scope answers are indistinguishable from missing**
     - **Validates: Requirements 2.2, 2.6, 2.7**
-  - [ ] 7.10 Valkey rate limits, hierarchical quotas (organization, workspace, user) and idempotency keys in the Gateway
+  - [x] 7.10 Valkey rate limits, hierarchical quotas (organization, workspace, user) and idempotency keys in the Gateway
     - _Requirements: 64, 70; closes DEV-27_
   - [ ]* 7.11 Write property test for idempotency
     - **Property 39: Idempotent state-changing calls**
@@ -206,28 +206,28 @@ starting that task.
   - Ensure all tests pass, ask the user if questions arise.
 
 - [ ] 9. Stage 4: Ingestion, objects, embeddings and index consistency
-  - [ ] 9.1 `lmqa_objectstore` S3 adapter (SeaweedFS locally) replacing local disk; per-document key encryption; quarantine prefix; `presign_put`, `get`, `promote`
+  - [x] 9.1 `lmqa_objectstore` S3 adapter (SeaweedFS locally) replacing local disk; per-document key encryption; quarantine prefix; `presign_put`, `get`, `promote`
     - _Requirements: 52; closes DEV-09 (objects)_
   - [ ]* 9.2 Extend the Property 31 test to objects
     - **Property 31: Encryption round trip and scope binding** (object case)
     - **Validates: Requirements 52**
-  - [ ] 9.3 Two-step presigned upload owned by ingestion into the quarantine prefix; remove storage access from the Gateway
+  - [x] 9.3 Two-step presigned upload owned by ingestion into the quarantine prefix; remove storage access from the Gateway
     - _Requirements: 41; closes DEV-22_
-  - [ ] 9.4 Procrastinate worker with signed job envelopes and fair-share slots, replacing the `Ingestor` thread pool
+  - [x] 9.4 Procrastinate worker with signed job envelopes and fair-share slots, replacing the `Ingestor` thread pool
     - _Requirements: 30, 38; closes DEV-23_
   - [ ]* 9.5 Write property test for job envelopes
     - **Property 21: Job envelope integrity**
     - **Validates: Requirements 30**
-  - [ ] 9.6 Document lifecycle `uploading → scanning → parsing → (ocr_review) → indexing → indexed` with side exits; ClamAV and OCR enabled; malware to `quarantined`, low OCR confidence to `ocr_review`
+  - [x] 9.6 Document lifecycle `uploading → scanning → parsing → (ocr_review) → indexing → indexed` with side exits; ClamAV and OCR enabled; malware to `quarantined`, low OCR confidence to `ocr_review`
     - _Requirements: 41, 42; closes DEV-20, DEV-24_
-  - [ ] 9.7 Token-based chunker (40 / 300 to 700 / 1,200) with §11.2 chunk kinds, page range, section and span
+  - [x] 9.7 Token-based chunker (40 / 300 to 700 / 1,200) with §11.2 chunk kinds, page range, section and span
     - _Requirements: 43; closes DEV-25_
-  - [ ] 9.8 Self-hosted embedding adapter as default in `lmqa_vectorstore` (pending Q-06); third-party provider only when the organization configures it; `embedding_cache` keyed by `(org_id, workspace_id, model, text_sha256)`
+  - [x] 9.8 Self-hosted embedding adapter as default in `lmqa_vectorstore` (pending Q-06); third-party provider only when the organization configures it; `embedding_cache` keyed by `(org_id, workspace_id, model, text_sha256)`
     - _Requirements: 33, 38, 50; closes DEV-03, DEV-04_
   - [ ]* 9.9 Write property test for scoped keys and payloads
     - **Property 5: Every key and payload carries its scope**
     - **Validates: Requirements 1.2, 33, 38**
-  - [ ] 9.10 `index_outbox` trigger in the same transaction as scope changes; indexer and reconciler on Qdrant through `lmqa_vectorstore.update_payload` and `delete_by_filter`
+  - [x] 9.10 `index_outbox` trigger in the same transaction as scope changes; indexer and reconciler on Qdrant through `lmqa_vectorstore.update_payload` and `delete_by_filter`
     - _Requirements: 36.1, 36.2, 36.4_
   - [ ]* 9.11 Write property test for outbox and reconciler convergence
     - **Property 36: Outbox and reconciler converge to PostgreSQL**
@@ -244,12 +244,12 @@ starting that task.
   - Ensure all tests pass, ask the user if questions arise.
 
 - [ ] 11. Stage 5: Retrieval on Qdrant and the retrieval ledger
-  - [ ] 11.1 `lmqa_vectorstore.build_filter(principal)` mirroring rules 1 to 8, always constraining `org_id` and `workspace_id`, excluding walled matters, raising `NoFilter`; the >256-grant fallback (pending Q-07)
+  - [x] 11.1 `lmqa_vectorstore.build_filter(principal)` mirroring rules 1 to 8, always constraining `org_id` and `workspace_id`, excluding walled matters, raising `NoFilter`; the >256-grant fallback (pending Q-07)
     - _Requirements: 4.4, 6.3, 35.2, 35.6_
   - [ ]* 11.2 Write property test for the vector filter
     - **Property 2: Vector filter is a superset of RLS and excludes walls**
     - **Validates: Requirements 4.4, 6.3, 35.2**
-  - [ ] 11.3 Retrieval service on Qdrant
+  - [x] 11.3 Retrieval service on Qdrant
     - Candidates via `build_filter`; re-fetch under RLS, drop refused IDs and count the mismatch; sole writer of `retrieval_records` with request-local aliases; 403 on `NoFilter`; remove ledger writes from the Gateway; pgvector kept only as the ADR 0004 fallback
     - _Requirements: 31, 35.4, 36.3, 44; closes DEV-02, DEV-46_
   - [ ]* 11.4 Write property test for retrieval output
@@ -264,27 +264,27 @@ starting that task.
   - Ensure all tests pass, ask the user if questions arise.
 
 - [ ] 13. Stage 6: Generation, prompt protocol, budgets and cache
-  - [ ] 13.1 `[chunk_N]` citation tag formatter and parser as one shared module; prompt templates use aliases `chunk_1..n` (pending Q-12)
+  - [x] 13.1 `[chunk_N]` citation tag formatter and parser as one shared module; prompt templates use aliases `chunk_1..n` (pending Q-12)
     - _Requirements: 46, 47.1; closes DEV-07_
   - [ ]* 13.2 Write property test for the tag grammar
     - **Property 23: Citation tag grammar round trip**
     - **Validates: Requirements 46, 47.1**
-  - [ ] 13.3 Generation reads ledger and chunks under RLS and puts only request-local aliases in prompts
+  - [x] 13.3 Generation reads ledger and chunks under RLS and puts only request-local aliases in prompts
     - _Requirements: 31.2, 31.4_
   - [ ]* 13.4 Write property test for ledger isolation
     - **Property 22: Ledger isolation and aliases**
     - **Validates: Requirements 31.2, 31.4**
-  - [ ] 13.5 Provider tokenizer counts and guarded compression; per-organization provider, key and budget; 1,500-token output cap; no cross-provider fallback unless configured; remove global `LLM_FALLBACK_MODELS`
+  - [x] 13.5 Provider tokenizer counts and guarded compression; per-organization provider, key and budget; 1,500-token output cap; no cross-provider fallback unless configured; remove global `LLM_FALLBACK_MODELS`
     - _Requirements: 45, 50; closes DEV-31, DEV-32_
   - [ ]* 13.6 Write property test for the token budget
     - **Property 38: Token budget**
     - **Validates: Requirements 45**
-  - [ ] 13.7 Scoped semantic answer cache keyed by scope hash
+  - [x] 13.7 Scoped semantic answer cache keyed by scope hash
     - _Requirements: 37_
   - [ ]* 13.8 Write property test for the answer cache
     - **Property 37: Scoped answer cache**
     - **Validates: Requirements 37**
-  - [ ] 13.9 Remove the `entailment` and `plan_query` LLM calls from the query path; prompt and model lifecycle (versioned, pinned); prompt-injection controls
+  - [x] 13.9 Remove the `entailment` and `plan_query` LLM calls from the query path; prompt and model lifecycle (versioned, pinned); prompt-injection controls
     - _Requirements: 39, 49_
   - [ ]* 13.10 Write live-model prompt-injection tests with floors in `eval/floors.toml`
     - _Requirements: 39_
@@ -295,7 +295,7 @@ starting that task.
   - Ensure all tests pass, ask the user if questions arise.
 
 - [ ] 15. Stage 7: Deterministic validator and gated delivery
-  - [ ] 15.1 Validator V1 to V8 only (pending Q-13)
+  - [x] 15.1 Validator V1 to V8 only (pending Q-13)
     - V1 `[chunk_N]` grammar; V2 ledger membership; V3 content hash; V4 uncited claims; V5 normalizer for units, thousands separators and dates; V6 pinned ONNX NLI (weights hash, CPU, fixed batch size, threshold from `eval/floors.toml`); V7 canonical refusal; V8 tag resolution; remove the Q and L checks and the LLM entailment pass
     - _Requirements: 43, 47, 100; closes DEV-05, DEV-06_
   - [ ]* 15.2 Write property test for ledger binding
@@ -310,9 +310,9 @@ starting that task.
   - [ ]* 15.5 Write property test for validator determinism
     - **Property 27: Validator determinism**
     - **Validates: Requirements 47.9**
-  - [ ] 15.6 Sign verdicts with the KMS-certified ephemeral key over (`request_id`, `sentence_sha256`, `outcome`, `checks`)
+  - [x] 15.6 Sign verdicts with the KMS-certified ephemeral key over (`request_id`, `sentence_sha256`, `outcome`, `checks`)
     - _Requirements: 48.1_
-  - [ ] 15.7 Gateway `sentence_gated` delivery as default
+  - [x] 15.7 Gateway `sentence_gated` delivery as default
     - `query_flow.py` becomes an orchestrator over HTTP clients; forward deltas to the Validator; release a sentence only with a verified passing Verdict after `segment.released` commits; strip marker on failure; `buffered` only with `regenerate` (2 retries); `query.completed` with sealed payload; abort on audit failure or `pv` mismatch
     - _Requirements: 48.1, 48.2, 48.3, 48.4, 48.5, 48.6, 48.7, 48.8; closes DEV-08_
   - [ ]* 15.8 Write property test for gated release
@@ -335,11 +335,11 @@ starting that task.
   - Ensure all tests pass, ask the user if questions arise.
 
 - [ ] 17. Stage 8: Frontend
-  - [ ] 17.1 Replace custom SSE parsing with `eventsource-parser` (Q-17) and add a typed client from `openapi-typescript` plus `openapi-fetch`
+  - [x] 17.1 Replace custom SSE parsing with `eventsource-parser` (Q-17) and add a typed client from `openapi-typescript` plus `openapi-fetch`
     - _Requirements: 80, 82; closes DEV-34 (client part)_
   - [ ] 17.2 Adopt shadcn/ui and implement the §17.1 route table and role routing, including key surfaces
     - _Requirements: 80, 81_
-  - [ ] 17.3 Strict CSP without `unsafe-inline`, Trusted Types, no inline scripts; invite codes in the URL fragment; `Referrer-Policy: no-referrer`
+  - [x] 17.3 Strict CSP without `unsafe-inline`, Trusted Types, no inline scripts; invite codes in the URL fragment; `Referrer-Policy: no-referrer`
     - _Requirements: 16.9, 82; closes DEV-34_
   - [ ]* 17.4 Write Playwright tests for role routing, CSP, streaming torture cases, the browser SSE parser and accessibility
     - _Requirements: 80, 81, 82_

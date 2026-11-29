@@ -15,20 +15,25 @@ certificate IDs (published on Valkey `revocation:signer`, applied within 2 s).
 from __future__ import annotations
 
 import base64
+import dataclasses
 import hashlib
 import json
+import os
 import secrets
 import threading
 import time
 from collections import OrderedDict
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Protocol
 
 import jwt
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
+
+from lmqa_auth.strength import normalize
 
 ISSUER = "lmqa-gateway"
 TOKEN_TTL = 60
@@ -43,6 +48,28 @@ SERVICES = (
     "audit",
     "ops",
 )
+_RESERVED = frozenset(
+    {
+        "iss",
+        "aud",
+        "sub",
+        "org_id",
+        "workspace_id",
+        "role",
+        "auth_strength",
+        "scope_hash",
+        "scope_version",
+        "pv",
+        "request_id",
+        "jti",
+        "iat",
+        "nbf",
+        "exp",
+    }
+)
+
+
+_REQUIRED = _RESERVED - {"workspace_id", "nbf"}
 
 
 class ContextTokenError(Exception):
@@ -64,13 +91,14 @@ class LocalTrustRoot:
     """dev/CI trust root: a P-256 key held by the gateway process; its public PEM is the trust bundle."""
 
     def __init__(self, private_pem: bytes | None = None, key_id: str = "local-trust-root") -> None:
-        self._key = (
+        key = (
             serialization.load_pem_private_key(private_pem, password=None)
             if private_pem
             else ec.generate_private_key(ec.SECP256R1())
         )
-        if not isinstance(self._key, ec.EllipticCurvePrivateKey):
+        if not isinstance(key, ec.EllipticCurvePrivateKey) or key.curve.name != "secp256r1":
             raise TypeError("trust root must be an EC P-256 key")
+        self._key: ec.EllipticCurvePrivateKey = key
         self.key_id = key_id
 
     def sign(self, message: bytes) -> bytes:
@@ -80,6 +108,71 @@ class LocalTrustRoot:
         return self._key.public_key().public_bytes(
             serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
         )
+
+
+def _fingerprint(public_pem: bytes) -> str:
+    der = _ec_public(public_pem).public_bytes(
+        serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo
+    )
+    return "root-" + hashlib.sha256(der).hexdigest()[:16]
+
+
+def load_local_trust_root(path: str | Path) -> LocalTrustRoot:
+    """The dev/CI trust root from `LMQA_TRUST_ROOT_PEM_FILE`. Its key ID is the public key's fingerprint, so every
+    process that loads the same file (or only its public half) agrees on the `root_kid` in signer certificates."""
+    pem = Path(path).read_bytes()
+    root = LocalTrustRoot(pem)
+    root.key_id = _fingerprint(root.public_pem())
+    return root
+
+
+def generate_trust_root_pem(path: str | Path) -> str:
+    """Write a new P-256 dev/CI trust root (PKCS#8 PEM, mode 0600) and return its key ID. Refuses to overwrite."""
+    target = Path(path)
+    key = ec.generate_private_key(ec.SECP256R1())
+    pem = key.private_bytes(
+        serialization.Encoding.PEM,
+        serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption(),
+    )
+    fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "wb") as fh:
+        fh.write(pem)
+    return _fingerprint(
+        key.public_key().public_bytes(
+            serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
+        )
+    )
+
+
+def trust_root_from_env(
+    env: Mapping[str, str],
+    *,
+    kms_provider: str,
+    kms_factory: Callable[[str], Any] | None = None,
+    allow_ephemeral: bool = False,
+) -> TrustRoot:
+    """Choose the trust root (9.1, G3.5).
+
+    * `KMS_PROVIDER=aws` and `KMS_TRUST_ROOT_ID` set: the KMS asymmetric key. `kms_factory(region)` builds the
+      provider (the caller passes `lmqa_keys.AwsKmsProvider`; `lmqa_auth` does not depend on `lmqa_keys`).
+    * `LMQA_TRUST_ROOT_PEM_FILE` set: the dev/CI key in that file.
+    * neither: a per-process key only when `allow_ephemeral` (single-process MVP); otherwise an error, because
+      verifiers in other processes could never trust it.
+    """
+    if kms_provider == "aws" and env.get("KMS_TRUST_ROOT_ID"):
+        if kms_factory is None:
+            raise ValueError("KMS trust root needs a kms_factory (lmqa_keys.AwsKmsProvider)")
+        provider = kms_factory(env.get("AWS_REGION", "us-east-1"))
+        return KmsTrustRoot(provider, env["KMS_TRUST_ROOT_ID"])
+    pem_file = env.get("LMQA_TRUST_ROOT_PEM_FILE", "").strip()
+    if pem_file:
+        return load_local_trust_root(pem_file)
+    if allow_ephemeral:
+        return LocalTrustRoot()
+    raise ValueError(
+        "no trust root: set KMS_TRUST_ROOT_ID (AWS) or LMQA_TRUST_ROOT_PEM_FILE (dev/CI)"
+    )
 
 
 class KmsTrustRoot:
@@ -97,10 +190,19 @@ class KmsTrustRoot:
         if self._public is None:
             der = self._provider.public_key(self.key_id)
             key = serialization.load_der_public_key(der)
+            if not isinstance(key, ec.EllipticCurvePublicKey) or key.curve.name != "secp256r1":
+                raise TypeError("KMS trust root must be ECC_NIST_P256")
             self._public = key.public_bytes(
                 serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
             )
         return self._public
+
+
+def _ec_public(pem: bytes) -> ec.EllipticCurvePublicKey:
+    key = serialization.load_pem_public_key(pem)
+    if not isinstance(key, ec.EllipticCurvePublicKey):
+        raise ValueError("not an EC public key")
+    return key
 
 
 def _b64(data: bytes) -> str:
@@ -190,9 +292,7 @@ class Signer:
                     self._root.key_id,
                     b"",
                 )
-                cert = SignerCertificate(
-                    **{**unsigned.__dict__, "signature": self._root.sign(unsigned.body())}
-                )
+                cert = dataclasses.replace(unsigned, signature=self._root.sign(unsigned.body()))
                 self._key, self._cert = key, cert
                 self.certifications += 1
             return self._key, self._cert
@@ -213,7 +313,7 @@ class ContextClaims:
     jti: str
     iat: int
     exp: int
-    extra: Mapping[str, Any] = field(default_factory=dict)
+    extra: Mapping[str, Any] = field(default_factory=dict[str, Any])
 
 
 class ContextMinter:
@@ -241,6 +341,8 @@ class ContextMinter:
     ) -> str:
         if audience not in SERVICES:
             raise ValueError(f"unknown audience {audience}")
+        if extra and set(extra) & _RESERVED:
+            raise ValueError("extra claims may not override standard claims")
         key, cert = self._signer.current()
         now = int(self._clock())
         claims = {
@@ -266,6 +368,66 @@ class ContextMinter:
         )
 
 
+class ContextTokenMinter:
+    """Mint a Context_Token from a `principal_v` row (R-28.1): `scope_hash`, `scope_version` and `pv`
+    (`principal_version`) come from the view, never from the caller; `auth_strength` comes from the verified
+    Auth0 token. One audience per token, 60 s lifetime, fresh `jti`."""
+
+    def __init__(
+        self, signer: Signer, *, ttl: int = TOKEN_TTL, clock: Callable[[], float] = time.time
+    ) -> None:
+        if not 0 < ttl <= TOKEN_TTL:
+            raise ValueError(f"context token lifetime must be 1..{TOKEN_TTL} s")
+        self._minter = ContextMinter(signer, ttl=ttl, clock=clock)
+
+    def mint(
+        self,
+        principal: Mapping[str, Any],
+        *,
+        audience: str,
+        auth_strength: str,
+        request_id: str,
+        extra: Mapping[str, Any] | None = None,
+    ) -> str:
+        if principal.get("membership_status") == "suspended":
+            raise ValueError("suspended principal")
+        workspace = principal.get("workspace_id")
+        return self._minter.mint(
+            audience=audience,
+            sub=str(principal["user_id"]),
+            org_id=str(principal["org_id"]),
+            workspace_id=None if workspace is None else str(workspace),
+            role=str(principal["role"]),
+            auth_strength=normalize(auth_strength),
+            scope_hash=str(principal["scope_hash"]),
+            scope_version=int(principal["scope_version"]),
+            pv=int(principal["principal_version"]),
+            request_id=request_id,
+            extra=extra,
+        )
+
+
+class ReplayStore(Protocol):
+    def first_use(self, jti: str, exp: int, now: int) -> bool: ...
+
+
+class _SetNx(Protocol):
+    def set(self, name: str, value: str, *, nx: bool = ..., ex: int | None = ...) -> Any: ...
+
+
+class ValkeyReplayStore:
+    """Cross-replica `jti` reuse detection (R-28.3): `SET <prefix><aud>:<jti> 1 NX EX <ttl>`, kept until the
+    token's expiry plus clock skew. Any Valkey error propagates, and the verifier then rejects (fails closed)."""
+
+    def __init__(self, client: _SetNx, audience: str, *, prefix: str = "ctx:jti:") -> None:
+        self._client = client
+        self._prefix = f"{prefix}{audience}:"
+
+    def first_use(self, jti: str, exp: int, now: int) -> bool:
+        ttl = max(1, exp - now + CLOCK_SKEW)
+        return bool(self._client.set(self._prefix + jti, "1", nx=True, ex=ttl))
+
+
 class ReplayCache:
     """jti reuse detection for state-changing calls; entries live until the token's expiry. Single process; the
     services that need cross-replica replay protection back it with Valkey (`SETNX ctx:jti:<jti>`)."""
@@ -287,6 +449,21 @@ class ReplayCache:
             return True
 
 
+def _check_times(claims: Mapping[str, Any], now: int) -> None:
+    """exp, nbf and lifetime against the verifier's clock (with `CLOCK_SKEW`)."""
+    try:
+        exp, iat = int(claims["exp"]), int(claims["iat"])
+        nbf = int(claims.get("nbf", iat))
+    except (TypeError, ValueError) as exc:
+        raise ContextTokenError("time claims") from exc
+    if now > exp + CLOCK_SKEW:
+        raise ContextTokenError("ExpiredSignatureError")
+    if now + CLOCK_SKEW < nbf:
+        raise ContextTokenError("ImmatureSignatureError")
+    if exp - iat > TOKEN_TTL + CLOCK_SKEW:
+        raise ContextTokenError("lifetime")
+
+
 class ContextVerifier:
     """Used by every internal service. Accepts only tokens for `audience`, from a certificate the trust root
     signed for the gateway identity, inside both validity windows, not on the deny list."""
@@ -297,24 +474,32 @@ class ContextVerifier:
         trust_bundle: Iterable[tuple[str, bytes]],
         *,
         issuer_identity: str = "gateway",
-        replay: ReplayCache | None = None,
+        replay: ReplayStore | None = None,
         clock: Callable[[], float] = time.time,
         on_foreign_identity: Callable[[str], None] | None = None,
     ) -> None:
         self._aud = audience
-        self._roots = {kid: serialization.load_pem_public_key(pem) for kid, pem in trust_bundle}
+        self._roots = {kid: _ec_public(pem) for kid, pem in trust_bundle}
         self._identity = issuer_identity
         self._replay = replay or ReplayCache()
         self._clock = clock
         self._denied: set[str] = set()
         self._alert = on_foreign_identity
-        self._certs: dict[str, tuple[SignerCertificate, Any]] = {}
+        self._certs: dict[str, tuple[SignerCertificate, ec.EllipticCurvePublicKey]] = {}
 
     def deny(self, kid: str) -> None:
         self._denied.add(kid)
         self._certs.pop(kid, None)
 
-    def _certificate(self, header: Mapping[str, Any], now: int) -> Any:
+    def _check_replay(self, jti: str, exp: int, now: int) -> None:
+        try:
+            first = self._replay.first_use(jti, exp, now)
+        except Exception as exc:  # replay store down: fail closed
+            raise ContextTokenError("replay store unavailable") from exc
+        if not first:
+            raise ContextTokenError("replay")
+
+    def _certificate(self, header: Mapping[str, Any], now: int) -> ec.EllipticCurvePublicKey:
         kid = str(header.get("kid", ""))
         if kid in self._denied:
             raise ContextTokenError("certificate revoked")
@@ -336,7 +521,10 @@ class ContextVerifier:
                 root.verify(cert.signature, cert.body(), ec.ECDSA(hashes.SHA256()))
             except InvalidSignature as exc:
                 raise ContextTokenError("certificate signature") from exc
-            key = serialization.load_pem_public_key(cert.public_pem)
+            try:
+                key = _ec_public(cert.public_pem)
+            except ValueError as exc:
+                raise ContextTokenError("certificate key") from exc
             self._certs[kid] = (cert, key)
         if cert.identity != self._identity:
             if self._alert:
@@ -365,35 +553,22 @@ class ContextVerifier:
                 audience=self._aud,
                 issuer=ISSUER,
                 leeway=CLOCK_SKEW,
-                options={"require": ["exp", "iat", "aud", "iss", "jti", "sub"]},
+                # Time claims are checked below against this verifier's clock, not PyJWT's wall clock.
+                options={
+                    "require": sorted(_REQUIRED),
+                    "verify_exp": False,
+                    "verify_iat": False,
+                    "verify_nbf": False,
+                },
             )
         except jwt.PyJWTError as exc:
             raise ContextTokenError(type(exc).__name__) from exc
-        if int(claims["exp"]) - int(claims["iat"]) > TOKEN_TTL + CLOCK_SKEW:
-            raise ContextTokenError("lifetime")
-        if state_changing and not self._replay.first_use(
-            str(claims["jti"]), int(claims["exp"]), now
-        ):
-            raise ContextTokenError("replay")
+        _check_times(claims, now)
+        if state_changing:
+            self._check_replay(str(claims["jti"]), int(claims["exp"]), now)
         if expected_pv is not None and int(claims["pv"]) != expected_pv:
             raise ContextTokenError("principal version")
-        known = {
-            "iss",
-            "aud",
-            "sub",
-            "org_id",
-            "workspace_id",
-            "role",
-            "auth_strength",
-            "scope_hash",
-            "scope_version",
-            "pv",
-            "request_id",
-            "jti",
-            "iat",
-            "nbf",
-            "exp",
-        }
+        known = _RESERVED
         return ContextClaims(
             sub=str(claims["sub"]),
             org_id=str(claims["org_id"]),
@@ -437,7 +612,7 @@ def verify_envelope(
     now: float | None = None,
 ) -> dict[str, Any]:
     now_i = int(now or time.time())
-    roots = {kid: serialization.load_pem_public_key(pem) for kid, pem in trust_bundle}
+    roots = {kid: _ec_public(pem) for kid, pem in trust_bundle}
     try:
         cert = SignerCertificate.decode(str(envelope["cert"]))
         roots[cert.root_kid].verify(cert.signature, cert.body(), ec.ECDSA(hashes.SHA256()))
@@ -445,7 +620,7 @@ def verify_envelope(
             raise ContextTokenError("envelope signer identity")
         body = dict(envelope["body"])
         data = json.dumps(body, sort_keys=True, separators=(",", ":"), default=str).encode()
-        serialization.load_pem_public_key(cert.public_pem).verify(
+        _ec_public(cert.public_pem).verify(
             _unb64(str(envelope["sig"])), data, ec.ECDSA(hashes.SHA256())
         )
     except (KeyError, ValueError, InvalidSignature) as exc:

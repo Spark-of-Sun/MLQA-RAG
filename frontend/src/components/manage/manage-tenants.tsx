@@ -1,12 +1,13 @@
 "use client";
 
 import { Users } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useState } from "react";
 
 import { CodePanel } from "@/components/manage/code-panel";
 import { Alert, Button, Card, ConfirmButton, EmptyState, Modal, PageHeader, Spinner, StatusBadge } from "@/components/ui";
+import { LocalTime } from "@/components/local-time";
 import { api, errorMessage } from "@/lib/api-client";
-import { formatDate, formatTokens, timeAgo } from "@/lib/format";
+import { formatTokens } from "@/lib/format";
 import type { MemberRow } from "@/lib/types";
 
 /**
@@ -29,22 +30,22 @@ function MemberDetails({ m, shown, onClose }: { m: MemberRow; shown: Shown; onCl
         ["Phone", m.phone ?? "—"],
       ]
     : [];
-  const rows: [string, string | number][] = [
+  const rows: [string, ReactNode][] = [
     ["Email", m.email ?? "—"],
     ...profile,
     ["Status", m.status],
-    ["Requested", formatDate(m.created_at)],
-    ["Decided", formatDate(m.decided_at)],
-    ["Last active", timeAgo(m.last_seen_at)],
+    ["Requested", <LocalTime iso={m.created_at} />],
+    ["Decided", <LocalTime iso={m.decided_at} />],
+    ["Last active", <LocalTime iso={m.last_seen_at} format="ago" empty="never" />],
   ];
-  const usage: [string, string | number][] = [
+  const usage: [string, ReactNode][] = [
     ["Documents uploaded", m.documents ?? 0],
     ["Private documents", m.private_documents ?? 0],
     ["Shared with you", m.shared_with_you ?? 0],
     ["Shared by you", sharedBy(m)],
     ["Questions asked", m.questions ?? 0],
     ["Approximate tokens", formatTokens(m.tokens ?? 0)],
-    ["Last question", m.last_question_at ? formatDate(m.last_question_at) : "never"],
+    ["Last question", <LocalTime iso={m.last_question_at} empty="never" />],
   ];
   return (
     <Modal title={m.name || m.email || "Member"} onClose={onClose}>
@@ -187,7 +188,7 @@ export function ManageTenants({ workspaceName, profiles, usage }: { workspaceNam
                         <td className="px-3 py-3 text-right text-xs tabular-nums text-ink-600">{formatTokens(r.tokens ?? 0)}</td>
                       </>
                     )}
-                    <td className="px-3 py-3 text-xs text-ink-500">{timeAgo(r.last_seen_at)}</td>
+                    <td className="px-3 py-3 text-xs text-ink-500"><LocalTime iso={r.last_seen_at} format="ago" empty="never" /></td>
                     <td className="px-5 py-3">
                       <div className="flex justify-end gap-2">
                         {r.status === "pending" && (
@@ -203,6 +204,9 @@ export function ManageTenants({ workspaceName, profiles, usage }: { workspaceNam
                           <Button variant="secondary" className="px-2.5 py-1.5 text-xs" onClick={() => act(r.id, "reactivate")}>
                             Reactivate
                           </Button>
+                        )}
+                        {(r.status === "active" || r.status === "suspended") && (
+                          <ConfirmButton label="Remove" onConfirm={() => act(r.id, "remove")} />
                         )}
                       </div>
                     </td>

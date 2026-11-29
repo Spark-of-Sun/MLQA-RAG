@@ -9,3 +9,13 @@ set = "sets/corpus.toml"
 recall_at_k = 0.85   # share of answerable cases whose answer passage is among the passages kept for the answer
 mrr = 0.6            # mean reciprocal rank of the first answer passage
 abstention = 0.75    # share of unanswerable cases for which nothing passes the relevance threshold
+
+# V6 entailment by the pinned NLI cross-encoder (R-47.6, R-47.9, R-47.11; read by citation_validator.nli).
+# Status: UNCALIBRATED strict default. Task 15.12 calibrates `threshold` on >= 300 human-labeled sentence-chunk
+# pairs per domain so that precision of "supported" is >= 0.99 on a held-out set; until then this default stands.
+[nli]
+threshold = 0.90           # P(entailment) at or above which a premise supports the sentence
+contradiction_max = 0.10   # P(contradiction) must stay below this
+batch_size = 8             # fixed batch size; the last batch is padded so every run feeds the same tensor shapes
+max_tokens = 512           # every pair is padded or truncated to this length, so a score never depends on neighbors
+window_chars = 600         # premise window: consecutive source sentences up to this many characters

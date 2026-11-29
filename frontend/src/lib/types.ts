@@ -11,7 +11,7 @@ export interface Me {
     status: MemberStatus;
     active: boolean;
     organization: { id: string; name: string; kind: "legal" | "medical" | "both"; status: string };
-    workspace: null | { id: string; name: string; status: string };
+    workspace: null | { id: string; name: string; status: string; owner_linked_admin?: boolean };
   };
 }
 
@@ -190,7 +190,8 @@ export interface Profile {
 }
 
 export interface AuditEvent {
-  id: number;
+  id: number; // global database key: use for React keys and paging, never as a displayed number
+  seq: number; // position in the event's own hash chain (organization or workspace), 1, 2, ...
   created_at: string;
   action: string;
   target_type: string | null;

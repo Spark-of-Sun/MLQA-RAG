@@ -279,12 +279,23 @@ create or replace view principal_v with (security_barrier = true) as
     left join workspaces w on w.id = m.workspace_id
     where m.status in ('pending_approval', 'active', 'suspended');  -- live memberships (Q-23)
 
--- Outbox (10.6): a change to what decides visibility is queued for the vector index in the same transaction, and
--- the version is marked stale; stale content stays searchable only where PostgreSQL still allows it (6.5).
+-- Outbox (10.6, R-36 criterion 1): a change to what decides visibility, a delete, or the move to `deleting` is
+-- queued for the vector index in the same transaction, and the version is marked stale; stale content stays
+-- searchable only where PostgreSQL still allows it (6.5). On a hard delete the versions go with the document.
 create or replace function app_outbox_trigger() returns trigger
     language plpgsql security definer set search_path = public, pg_temp
 as $$
 begin
+    if tg_op = 'DELETE' then
+        insert into index_outbox (org_id, workspace_id, document_id, version, operation)
+        values (old.org_id, old.workspace_id, old.id, old.current_version, 'delete_vectors');
+        return old;
+    end if;
+    if new.lifecycle = 'deleting' and old.lifecycle is distinct from 'deleting' then
+        insert into index_outbox (org_id, workspace_id, document_id, version, operation)
+        values (new.org_id, new.workspace_id, new.id, new.current_version, 'delete_vectors');
+        update document_versions set index_state = 'stale' where document_id = new.id;
+    end if;
     if (new.visibility, new.matter_id, new.tier, new.owner_id)
        is distinct from (old.visibility, old.matter_id, old.tier, old.owner_id) then
         insert into index_outbox (org_id, workspace_id, document_id, version, operation)
@@ -298,7 +309,10 @@ begin
 end
 $$;
 drop trigger if exists documents_outbox on documents;
-create trigger documents_outbox after update of visibility, matter_id, tier, owner_id on documents
+create trigger documents_outbox after update of visibility, matter_id, tier, owner_id, lifecycle on documents
+    for each row execute function app_outbox_trigger();
+drop trigger if exists documents_outbox_delete on documents;
+create trigger documents_outbox_delete after delete on documents
     for each row execute function app_outbox_trigger();
 
 -- The caller's vector scope (10.5): the same facts app_can_read() uses, as one JSON value for the filter builder in

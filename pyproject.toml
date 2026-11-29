@@ -9,6 +9,7 @@ dependencies = ["gateway", "ops"]
 [dependency-groups]
 dev = [
     "boto3>=1.44.9",
+    "boto3-stubs[kms,s3]>=1.44.13",
     "hypothesis>=6.170.17",
     "import-linter>=2.17",
     "jsonschema>=4.26.0",
@@ -181,6 +182,14 @@ include = ["libs", "services", "tools", "eval", "corpus", "tests", "conftest.py"
 exclude = ["tests/controls", "corpus/data", "frontend", "**/node_modules", "**/__pycache__", ".venv", "data"]
 typeCheckingMode = "standard"
 strict = ["libs"]
+# Resolve first-party packages from source, not through the venv's editable installs (which pyright treats as
+# untyped third-party code and reports as missing stubs). `tools` is on the path for eval/harness and tests.
+extraPaths = [
+  "libs/lmqa_audit/src", "libs/lmqa_auth/src", "libs/lmqa_db/src", "libs/lmqa_keys/src", "libs/lmqa_models/src",
+  "libs/lmqa_objectstore/src", "libs/lmqa_security/src", "libs/lmqa_testing/src", "libs/lmqa_vectorstore/src",
+  "services/audit/src", "services/citation_validator/src", "services/gateway/src", "services/generation/src",
+  "services/identity/src", "services/ingestion/src", "services/ops/src", "services/retrieval/src", "tools",
+]
 
 # Import boundaries (blueprint 4.7, G0.5). `make lint` runs `lint-imports`; tests/contract proves a violating
 # fixture package fails it (negative control). MVP deviation 1: the gateway still composes the services in one

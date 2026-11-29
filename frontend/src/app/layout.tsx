@@ -3,6 +3,7 @@ import localFont from "next/font/local";
 import { cookies, headers } from "next/headers";
 import type { ReactNode } from "react";
 
+import { TRUSTED_TYPES_SCRIPT } from "@/lib/csp";
 import { BRAND, COMPANY } from "@/lib/format";
 import { THEME_COOKIE, parseTheme } from "@/lib/theme";
 
@@ -51,12 +52,18 @@ export const viewport: Viewport = {
 
 export default async function RootLayout({ children }: { children: ReactNode }) {
   // Reading the request headers opts every page into dynamic rendering, which the per-request CSP nonce needs.
-  await headers();
+  const nonce = (await headers()).get("x-nonce") ?? undefined;
   // The saved choice is rendered into the HTML, so the page is drawn in the right theme from the first frame. No
   // choice yet: no class, and the stylesheet follows the operating system (globals.css).
   const theme = parseTheme((await cookies()).get(THEME_COOKIE)?.value);
   return (
     <html lang="en" className={[theme, inter.variable, serif.variable].filter(Boolean).join(" ")}>
+      <head>
+        {/* The Trusted Types default policy (lib/csp.ts). Deliberately synchronous: it must run before the bundler's
+            runtime loads its first chunk, and next/script would itself assign a plain string to script.src. */}
+        {/* eslint-disable-next-line @next/next/no-sync-scripts */}
+        <script src={TRUSTED_TYPES_SCRIPT} nonce={nonce} />
+      </head>
       <body>{children}</body>
     </html>
   );

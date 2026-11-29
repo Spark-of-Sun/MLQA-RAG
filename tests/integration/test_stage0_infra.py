@@ -8,10 +8,12 @@ import secrets
 import shutil
 import subprocess
 import uuid
+from typing import cast
 
 import httpx
 import pytest
 import valkey
+import valkey.exceptions as valkey_exc
 
 from lmqa_db import connect_role as connect
 from lmqa_models.infra import VALKEY_USERS, load_infra_settings
@@ -95,7 +97,7 @@ def test_pgbouncer_refuses_unknown_and_owner_roles() -> None:
 def test_valkey_default_user_is_disabled() -> None:
     infra = load_infra_settings()
     client = valkey.Valkey.from_url(infra.valkey_url, socket_timeout=5)
-    with pytest.raises((valkey.exceptions.AuthenticationError, valkey.exceptions.ResponseError)):
+    with pytest.raises((valkey_exc.AuthenticationError, valkey_exc.ResponseError)):
         client.set("lmqa-test:anonymous", "1")
 
 
@@ -103,9 +105,9 @@ def test_valkey_default_user_is_disabled() -> None:
 def test_valkey_users_cannot_run_dangerous_commands(user: str) -> None:
     with probes.valkey_client(user) as client:
         assert client.acl_whoami() == user
-        with pytest.raises(valkey.exceptions.NoPermissionError):
+        with pytest.raises(valkey_exc.NoPermissionError):
             client.flushall()
-        with pytest.raises(valkey.exceptions.NoPermissionError):
+        with pytest.raises(valkey_exc.NoPermissionError):
             client.config_get("*")
 
 
@@ -117,27 +119,27 @@ def test_valkey_key_patterns_confine_each_service() -> None:
         client.delete(key)
     with (
         probes.valkey_client("generation") as client,
-        pytest.raises(valkey.exceptions.NoPermissionError),
+        pytest.raises(valkey_exc.NoPermissionError),
     ):
         client.get("sess:someone-elses-session")
     with (
         probes.valkey_client("frontend") as client,
-        pytest.raises(valkey.exceptions.NoPermissionError),
+        pytest.raises(valkey_exc.NoPermissionError),
     ):
         client.get("cache:answer")
     with (
         probes.valkey_client("doctor") as client,
-        pytest.raises(valkey.exceptions.NoPermissionError),
+        pytest.raises(valkey_exc.NoPermissionError),
     ):
         client.get(key)
 
 
 def test_valkey_pubsub_channels_are_scoped() -> None:
     with probes.valkey_client("identity") as client:
-        assert client.publish("revocation:principal", "probe") >= 0
+        assert cast("int", client.publish("revocation:principal", "probe")) >= 0
     with (
         probes.valkey_client("retrieval") as client,
-        pytest.raises(valkey.exceptions.NoPermissionError),
+        pytest.raises(valkey_exc.NoPermissionError),
     ):
         client.publish("revocation:principal", "forged")
 

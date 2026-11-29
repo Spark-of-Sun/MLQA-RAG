@@ -3,7 +3,19 @@
 // Thin SSE client for sentence-gated answers (blueprint 11.6, 17.3, D15): no Vercel AI SDK. Only verified
 // sentences ever arrive; `stripped` events become a visible marker. On a dropped connection the client resumes
 // with Last-Event-ID and receives only sentences that were released and audited (G7.11).
+import { gatewayStream } from "@/lib/api-client";
 import { SseParser } from "@/lib/sse";
+
+/** POST /queries/stream through the typed client; the body is read as a byte stream, not as JSON. */
+function post(question: string, header: { "last-event-id"?: string; "x-query-id"?: string }, signal?: AbortSignal) {
+  return gatewayStream.POST("/queries/stream", {
+    body: { question },
+    params: { header },
+    headers: { accept: "text/event-stream" },
+    parseAs: "stream",
+    signal,
+  });
+}
 
 export interface StreamCitation {
   number: number;
@@ -26,26 +38,25 @@ export async function streamAnswer(question: string, handlers: StreamHandlers, s
   let queryId: string | null = null;
   let lastId: string | null = null;
   for (let attempt = 0; attempt < 3; attempt++) {
-    const headers: Record<string, string> = { "content-type": "application/json", accept: "text/event-stream" };
+    const header: { "last-event-id"?: string; "x-query-id"?: string } = {};
     if (lastId && queryId) {
-      headers["last-event-id"] = lastId;
-      headers["x-query-id"] = queryId;
+      header["last-event-id"] = lastId;
+      header["x-query-id"] = queryId;
     }
-    let response: Response;
+    let result: Awaited<ReturnType<typeof post>>;
     try {
-      response = await fetch("/api/backend/queries/stream", {
-        method: "POST", headers, body: JSON.stringify({ question }), signal,
-      });
+      result = await post(question, header, signal);
     } catch {
       if (signal?.aborted) return;
       continue;
     }
-    if (!response.ok || !response.body) {
-      const body = (await response.json().catch(() => null)) as { detail?: string } | null;
-      handlers.onError(body?.detail ?? `Request failed (${response.status}).`);
+    const { data: stream, error, response } = result;
+    if (!response.ok || !stream) {
+      const detail = error && typeof error === "object" && "detail" in error ? error.detail : undefined;
+      handlers.onError(typeof detail === "string" ? detail : `Request failed (${response.status}).`);
       return;
     }
-    const reader = response.body.getReader();
+    const reader = stream.getReader();
     const parser = new SseParser();
     let finished = false;
     try {
@@ -68,7 +79,7 @@ export async function streamAnswer(question: string, handlers: StreamHandlers, s
             handlers.onDone(data as { outcome: string; citations: unknown[] });
           } else if (ev.event === "error") {
             finished = true;
-            handlers.onError(String(data.detail ?? "The answer stopped."));
+            handlers.onError(typeof data.detail === "string" ? data.detail : "The answer stopped.");
           }
         }
         if (done) break;

@@ -27,6 +27,7 @@ guards:
   scope_frozen: "The member's workspace or organization was frozen (7.7)"
   cascade_suspended: "The membership was suspended by cascade (reason workspace_frozen or org_frozen), not by an approver"
   provisioned: "Every provisioning step succeeded (idempotent saga)"
+  join_policy_allows: "The workspace join policy is `auto`, or `domain_allowlist` and the user's verified email domain is on the list (R-14.5)"
   operator_approved: "In production an operator approved the organization (D9)"
   no_successor: "Frozen for 30 days with no successor, or the organization's deletion grace ended"
   grace_ended: "The 30-day deletion grace ended"
@@ -42,26 +43,33 @@ guards:
   window_elapsed: "The request kind's waiting window elapsed"
   approval_window_passed: "72 hours passed without the required approvals"
   ocr_below_threshold: "At least one page is below the OCR confidence threshold"
+  malware_detected: "ClamAV answered FOUND for the uploaded bytes (an unreachable scanner never takes this exit)"
 
 machines:
   # --- MVP route views. The {action} routes and the ingestion pipeline name these actions; every pair must also be a
   # pair of the bound production machine (tests/contract/test_stage1_lifecycle.py), because the database enforces
   # only that one. `workspace` is where the admin's workspace moves along `workspace` (approval goes
   # pending -> provisioning -> active).
+  # `remove` (6.2) is one route action: the service takes `remove_suspended` when the row is suspended; the route
+  # never accepts `remove_suspended` by name. A removed admin's workspace stays frozen for a successor (7.8).
   admin_membership:
-    states: [pending_approval, active, rejected, suspended]
+    states: [pending_approval, active, rejected, suspended, removed]
     transitions:
       approve:    { from: pending_approval, to: active,    workspace: active,   actors: [super_admin] }
       reject:     { from: pending_approval, to: rejected,  workspace: rejected, actors: [super_admin] }
       suspend:    { from: active,           to: suspended, workspace: frozen,   actors: [super_admin] }
       reactivate: { from: suspended,        to: active,    workspace: active,   actors: [super_admin] }
+      remove:           { from: active,    to: removed, workspace: frozen, actors: [super_admin] }
+      remove_suspended: { from: suspended, to: removed, workspace: frozen, actors: [super_admin] }
   tenant_membership:
-    states: [pending_approval, active, rejected, suspended]
+    states: [pending_approval, active, rejected, suspended, removed]
     transitions:
       approve:    { from: pending_approval, to: active,    actors: [admin] }
       reject:     { from: pending_approval, to: rejected,  actors: [admin] }
       suspend:    { from: active,           to: suspended, actors: [admin] }
       reactivate: { from: suspended,        to: active,    actors: [admin] }
+      remove:           { from: active,    to: removed, actors: [admin] }
+      remove_suspended: { from: suspended, to: removed, actors: [admin] }
   document:
     bind: [documents.status]
     states: [processing, ready, failed]
@@ -87,6 +95,9 @@ machines:
       approve:
         { from: pending_approval, to: active, actors: [approver], guards: [approver_active],
           effects: [provision_workspace, notify_approved] }
+      auto_approve:
+        { from: pending_approval, to: active, actors: [system], guards: [join_policy_allows],
+          effects: [notify_approved] }
       successor_effective:
         { from: pending_approval, to: active, actors: [system], guards: [governance_executed],
           effects: [remove_outgoing_admin, reactivate_workspace, restore_cascade_suspended, notify_tenants] }
@@ -151,9 +162,16 @@ machines:
           effects: [delete_vectors, delete_objects, delete_auth0_organization, destruction_record] }
   document_lifecycle:
     bind: [documents.lifecycle]
-    states: [uploading, scanning, parsing, ocr_review, indexing, indexed, failed, held, deleting, deleted]
+    # `quarantined` (task 9.6): ClamAV found malware. The bytes are deleted; the row stays as a record until it is
+    # deleted. A scanner that cannot be reached leaves the document in `scanning` (fail closed, retried).
+    # `fail_upload` (task 9.3, R-41.2): the presigned upload's object does not match its declared size, checksum or
+    # type; the object is deleted.
+    states: [uploading, scanning, parsing, ocr_review, indexing, indexed, failed, quarantined, held, deleting, deleted]
     transitions:
       uploaded:      { from: uploading,  to: scanning, actors: [system] }
+      fail_upload:   { from: uploading,  to: failed, actors: [system] }
+      quarantine:    { from: scanning,   to: quarantined, actors: [system], guards: [malware_detected] }
+      delete_quarantined: { from: quarantined, to: deleting, actors: [system] }
       scanned:       { from: scanning,   to: parsing, actors: [system] }
       needs_review:  { from: parsing,    to: ocr_review, actors: [system], guards: [ocr_below_threshold], effects: [review_task] }
       reviewed:      { from: ocr_review, to: indexing, actors: [system] }

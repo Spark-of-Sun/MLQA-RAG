@@ -126,6 +126,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/documents/uploads": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Start Upload */
+        post: operations["start_upload_v1_documents_uploads_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/documents/{doc_id}": {
         parameters: {
             query?: never;
@@ -139,6 +156,23 @@ export interface paths {
         post?: never;
         /** Delete Document */
         delete: operations["delete_document_v1_documents__doc_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/documents/{doc_id}/complete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Complete Upload */
+        post: operations["complete_upload_v1_documents__doc_id__complete_post"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -612,6 +646,17 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /**
+         * AdminDecision
+         * @description Optional body of `POST /v1/org/admins/{id}/approve`: the Super Admin declares the identity owner-linked (R-9).
+         */
+        AdminDecision: {
+            /**
+             * Owner Linked
+             * @default false
+             */
+            owner_linked: boolean;
+        };
         /** Ask */
         Ask: {
             /** Conversation Id */
@@ -640,13 +685,24 @@ export interface components {
             /** Code */
             code: string;
         };
-        /** CreateOrg */
+        /**
+         * CreateOrg
+         * @description R-12.1 / DEV-40: name, deployment type and data region are required; `kind` is the MVP name of
+         *     `deployment_type`. The idempotency key comes from this body or the `Idempotency-Key` header.
+         */
         CreateOrg: {
             /**
-             * Kind
+             * Data Region
              * @enum {string}
              */
-            kind: "legal" | "medical" | "both";
+            data_region: "us-east-1" | "us-west-2" | "eu-west-1" | "eu-central-1";
+            /**
+             * Deployment Type
+             * @enum {string}
+             */
+            deployment_type: "legal" | "medical" | "both";
+            /** Idempotency Key */
+            idempotency_key?: string | null;
             /** Name */
             name: string;
         };
@@ -735,6 +791,25 @@ export interface components {
         StreamBody: {
             /** Question */
             question: string;
+        };
+        /**
+         * UploadStart
+         * @description Step 1 of the presigned upload (R-41.1): what the browser will PUT. Ingestion picks the content type from the
+         *     file type and binds the URL to it, the size and the SHA-256.
+         */
+        UploadStart: {
+            /** Filename */
+            filename: string;
+            /** Sha256 */
+            sha256: string;
+            /** Share With */
+            share_with?: string[] | null;
+            /** Size */
+            size: number;
+            /** Title */
+            title?: string | null;
+            /** Visibility */
+            visibility?: string | null;
         };
         /** ValidationError */
         ValidationError: {
@@ -1087,6 +1162,41 @@ export interface operations {
             };
         };
     };
+    start_upload_v1_documents_uploads_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UploadStart"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_document_v1_documents__doc_id__get: {
         parameters: {
             query?: never;
@@ -1137,6 +1247,39 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    complete_upload_v1_documents__doc_id__complete_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                doc_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
             };
             /** @description Validation Error */
             422: {
@@ -1542,7 +1685,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["AdminDecision"] | null;
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {

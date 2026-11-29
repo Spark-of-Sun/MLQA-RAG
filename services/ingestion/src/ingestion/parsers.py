@@ -33,6 +33,7 @@ class Block:
     text: str
     page: int | None = None
     heading: bool = False
+    kind: str | None = None  # "table" (one row) or "footnote" when the parser knows; None for prose
 
 
 @dataclass
@@ -77,7 +78,9 @@ def detect_type(filename: str, data: bytes) -> str:
     return kind
 
 
-def parse(kind: str, data: bytes) -> ParsedDocument:
+def parse(kind: str, data: bytes, *, ocr: bool = False) -> ParsedDocument:
+    """Parse by type. With `ocr` (task 9.6), a PDF whose pages all lack a text layer is returned without blocks so
+    the OCR step can fill them; otherwise it is refused here."""
     parser = {
         "pdf": parse_pdf,
         "docx": parse_docx,
@@ -88,6 +91,8 @@ def parse(kind: str, data: bytes) -> ParsedDocument:
     doc = parser[kind](data)
     doc.blocks = [b for b in doc.blocks if b.text]
     if not doc.blocks:
+        if kind == "pdf" and ocr and doc.pages_without_text:
+            return doc
         if kind == "pdf":
             raise ParseError("This PDF has no text layer (scanned). OCR is not available yet.")
         raise ParseError("No text found in the file.")
@@ -207,7 +212,7 @@ def parse_docx(data: bytes) -> ParsedDocument:
                     if value and (not cells or cells[-1] != value):
                         cells.append(value)
                 if cells:
-                    blocks.append(Block(" | ".join(cells)))
+                    blocks.append(Block(" | ".join(cells), kind="table"))
     title = clean(document.core_properties.title or "") or None
     return ParsedDocument(blocks=blocks, title=title)
 
@@ -257,7 +262,8 @@ class _HTMLText(HTMLParser):
         text = clean("".join(self._buf))
         self._buf.clear()
         if text:
-            self.blocks.append(Block(text, heading=self._heading > 0))
+            row = "table" if self._cell else None
+            self.blocks.append(Block(text, heading=self._heading > 0, kind=row))
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         if tag == "title":
@@ -284,6 +290,8 @@ class _HTMLText(HTMLParser):
             return
         if tag in _BLOCK_TAGS:
             self._flush()
+        if tag in {"tr", "table"}:
+            self._cell = False  # text after the row is prose again
         if tag in {"h1", "h2", "h3", "h4", "h5", "h6"}:
             self._heading = max(0, self._heading - 1)
 
@@ -399,7 +407,7 @@ def parse_xml(data: bytes) -> ParsedDocument:  # noqa: C901 - one linear flow; s
             else:
                 text = text_of(el)
             if text:
-                blocks.append(Block(text))
+                blocks.append(Block(text, kind="table" if tag in {"tr", "td"} else None))
             return
         for child in el:
             walk(child)
@@ -412,6 +420,11 @@ def parse_xml(data: bytes) -> ParsedDocument:  # noqa: C901 - one linear flow; s
 _CLAUSE = re.compile(
     r"^(?:(?:ARTICLE|Article|SECTION|Section|SCHEDULE|Schedule|EXHIBIT|Exhibit|PART|Part)\s+[\dIVXLC]+[A-Za-z]?"
     r"(?:\.\d+)*|§+\s*\d+(?:\.\d+)*|\d{1,2}(?:\.\d{1,2}){0,3}\.?)\s+\S"
+)
+# The numbering alone ("Section 4.2", "§ 12", "3.1"), without the trailing dot or the clause text.
+_CLAUSE_NO_RE = re.compile(
+    r"^(?:(?:ARTICLE|Article|SECTION|Section|SCHEDULE|Schedule|EXHIBIT|Exhibit|PART|Part)\s+[\dIVXLC]+[A-Za-z]?"
+    r"(?:\.\d+)*|§+\s*\d+(?:\.\d+)*|\d{1,2}(?:\.\d{1,2}){0,3})(?=\.?\s+\S)"
 )
 _MEDICAL = re.compile(
     r"^(?:Subjective|Objective|Assessment|Plan|History of Present Illness|HPI|Medications|Allergies|"
@@ -443,3 +456,11 @@ def clause_label(text: str) -> str | None:
         return None
     head = re.split(r"(?<=[a-z\)])\.\s|:\s", text, maxsplit=1)[0]
     return head[:100].strip() or None
+
+
+def clause_number(text: str) -> str | None:
+    """The clause numbering a paragraph or heading opens with ("Section 4.2", "§ 12", "3.1"), if any."""
+    if not _CLAUSE.match(text):
+        return None
+    m = _CLAUSE_NO_RE.match(text)
+    return m.group(0).strip() if m else None

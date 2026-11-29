@@ -98,6 +98,17 @@ def test_redact_record_covers_args_extra_and_exception() -> None:
     assert "ValueError" in record.exc_text
 
 
+@pytest.mark.unit
+def test_redact_record_keeps_tuple_args_shape_unless_formatting_would_leak() -> None:
+    access = ("1.2.3.4:5", "GET", "/q?token=abc&x=1", "1.1", 200)
+    record = redact(
+        logging.LogRecord("t", logging.INFO, __file__, 1, '%s - "%s %s HTTP/%s" %d', access, None)
+    )
+    assert record.args == ("1.2.3.4:5", "GET", f"/q?token={MASK}&x=1", "1.1", 200)
+    split = redact(logging.LogRecord("t", logging.INFO, __file__, 1, "token=%s", ("abc",), None))
+    assert (split.msg, split.args) == (f"token={MASK}", None)
+
+
 @pytest.fixture
 def factory() -> Iterator[None]:
     previous = logging.getLogRecordFactory()

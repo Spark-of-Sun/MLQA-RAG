@@ -20,6 +20,7 @@ import secrets
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any
 from urllib.parse import parse_qs, urlencode, urlparse
 
 import httpx
@@ -68,7 +69,9 @@ def authorize_url(label: str, *, org: str | None, audience: str) -> str:
 
 
 class _Handler(BaseHTTPRequestHandler):
-    def log_message(self, *_: object) -> None:  # no request logging: URLs carry codes
+    def log_message(
+        self, *args: Any, **kwargs: Any
+    ) -> None:  # no request logging: URLs carry codes
         return
 
     def do_GET(self) -> None:
@@ -114,7 +117,7 @@ def read_tokens(label: str) -> dict[str, str]:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     sub = parser.add_subparsers(dest="cmd", required=True)
     sub.add_parser("serve")
     u = sub.add_parser("url")

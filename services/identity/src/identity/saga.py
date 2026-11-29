@@ -1,46 +1,58 @@
-"""Organization provisioning saga (blueprint 7.2, G2.1, G2.2).
+"""Organization provisioning saga (blueprint 7.2, G2.1, G2.2; R-12).
 
 Steps, each persisted before the next starts, so a crash at any point resumes where it stopped:
 
-  1 org_row        organizations row in state `pending` (invisible: no active membership can reach it)
+  1 org_row        organizations row in state `pending` with its deployment type and data region (invisible: no
+                   active membership can reach it)
   2 kms_key        organization CMK (multi-Region, KeyGuard policy) and its replica; org_keys row
-  3 audit_key      this month's audit key pair: public key stored, private key wrapped by the CMK
-  4 auth0_org      Auth0 Organization with the connection enabled (idempotent by name)
+  3 audit_key      this month's control-chain audit key pair: public key stored, private key wrapped by the CMK
+  4 auth0_org      Auth0 Organization with the connection enabled (idempotent by a name derived from the saga)
   5 auth0_member   the creator added to the Auth0 Organization with the super_admin role
   6 membership     super_admin membership `active`, approved by the system (16.2 CHECK)
   7 activate       organization `pending` -> `active`, audit event `org.created`
 
-Replaying a request with the same idempotency key returns the existing saga and creates nothing (G2.1). On a
-permanent failure the saga compensates in reverse: remove the Auth0 Organization, schedule the CMK's deletion with
-the policy window (a key is never destroyed immediately), and leave the organization `pending` (G2.2: the inventory
-diff after compensation is empty).
+Replaying a request with the same idempotency key returns the existing saga and creates nothing (G2.1).
+
+Retry rule (Q-31, resolved by assumption): a failed step is retried by the identity worker with exponential backoff
+(`backoff_seconds`). It is permanent on a non-retryable error (`is_permanent`) or on the `max_attempts`-th failure
+(default 5). A permanent failure compensates the completed steps in reverse order: remove the membership, remove the
+Auth0 Organization, schedule the CMK's deletion with the policy window (a key is never destroyed immediately), and
+leave the organization `pending` (G2.2: the inventory diff after compensation is empty).
 """
 
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import re
-import secrets
 from collections.abc import Callable
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
+import psycopg
+
 import lmqa_audit
 from identity.auth0_mgmt import Auth0Error, Auth0Management
-from lmqa_keys.keyring import encryption_context
+from lmqa_keys.keyring import KeyRing
 from lmqa_keys.providers import KeyProvider, KeyProviderError
-from lmqa_security.sealing import generate_keypair
 
 ConnFactory = Callable[[], AbstractContextManager[Any]]
 STEPS = ("org_row", "kms_key", "audit_key", "auth0_org", "auth0_member", "membership", "activate")
+DEPLOYMENT_TYPES = ("legal", "medical", "both")
+# Data regions an organization may be pinned to. Assumed list (the design names the field, not the values).
+DATA_REGIONS = ("us-east-1", "us-west-2", "eu-west-1", "eu-central-1")
 MAX_ATTEMPTS = 5
+BACKOFF_BASE_SECONDS = 30.0
+BACKOFF_CAP_SECONDS = 3600.0
+KEY_DELETION_WINDOW_DAYS = 30
+_RETRYABLE_HTTP = {408, 409, 425, 429}
 
 
 class SagaError(RuntimeError):
-    pass
+    """A saga invariant failed. Permanent: retrying cannot fix it."""
 
 
 @dataclass(frozen=True)
@@ -49,11 +61,34 @@ class SagaResult:
     org_id: str | None
     state: str
     step: str
+    attempts: int = 0
 
 
-def _slug(name: str) -> str:
-    base = re.sub(r"[^a-z0-9-]+", "-", name.lower()).strip("-")[:40] or "org"
-    return f"{base}-{secrets.token_hex(3)}"
+def is_permanent(exc: BaseException) -> bool:
+    """Q-31 error classes: client errors from Auth0 (except timeouts, conflicts and rate limits), integrity and data
+    errors from the database, and saga invariants are permanent. Provider outages, 5xx and transport errors are
+    retried."""
+    if isinstance(exc, SagaError):
+        return True
+    if isinstance(exc, Auth0Error):
+        return (
+            exc.status is not None and 400 <= exc.status < 500 and exc.status not in _RETRYABLE_HTTP
+        )
+    return isinstance(exc, psycopg.errors.IntegrityError | psycopg.errors.DataError)
+
+
+def backoff_seconds(
+    attempts: int, base: float = BACKOFF_BASE_SECONDS, cap: float = BACKOFF_CAP_SECONDS
+) -> float:
+    """Delay before the next attempt after `attempts` failures: base, 2*base, 4*base, ... capped."""
+    return min(cap, base * 2 ** max(attempts - 1, 0))
+
+
+def auth0_org_name(saga_id: str, display: str) -> str:
+    """Deterministic Auth0 Organization name (lowercase, digits, hyphens, at most 50 characters), so a retry after a
+    crash finds the organization it created instead of creating a second one."""
+    base = re.sub(r"[^a-z0-9-]+", "-", display.lower()).strip("-")[:30].strip("-") or "org"
+    return f"{base}-{hashlib.sha256(saga_id.encode()).hexdigest()[:12]}"
 
 
 class OrganizationSaga:
@@ -66,62 +101,117 @@ class OrganizationSaga:
         alias_prefix: str = "alias/lmqa-dev-org-",
         key_policy: Callable[[str], str] | None = None,
         replica_region: str | None = None,
+        max_attempts: int = MAX_ATTEMPTS,
+        backoff_base: float = BACKOFF_BASE_SECONDS,
     ) -> None:
+        if max_attempts < 1:
+            raise ValueError("max_attempts must be at least 1")
         self._conn = conn
         self._provider = provider
+        self._ring = KeyRing(provider)
         self._auth0 = auth0
         self._alias_prefix = alias_prefix
         self._key_policy = key_policy
         self._replica_region = replica_region
+        self.max_attempts = max_attempts
+        self.backoff_base = backoff_base
 
     # --- public ---------------------------------------------------------------------------------------------
 
-    def start(
-        self, *, user_id: str, user_sub: str, name: str, kind: str, idempotency_key: str
+    def start(  # noqa: PLR0913 - the R-12.1 request fields
+        self,
+        *,
+        user_id: str,
+        user_sub: str,
+        name: str,
+        deployment_type: str,
+        data_region: str,
+        idempotency_key: str,
     ) -> SagaResult:
+        """Record the saga (or find the one this idempotency key already started) and run it as far as it goes."""
+        if deployment_type not in DEPLOYMENT_TYPES:
+            raise SagaError(f"deployment type must be one of {', '.join(DEPLOYMENT_TYPES)}")
+        if data_region not in DATA_REGIONS:
+            raise SagaError(f"data region must be one of {', '.join(DATA_REGIONS)}")
         with self._conn() as conn:
             row = conn.execute(
                 "insert into provisioning_sagas (kind, idempotency_key, user_id, input)"
-                " values ('organization', %s, %s, jsonb_build_object('name', %s::text, 'kind', %s::text,"
-                " 'sub', %s::text))"
+                " values ('organization', %s, %s, jsonb_build_object('name', %s::text,"
+                " 'deployment_type', %s::text, 'data_region', %s::text, 'sub', %s::text))"
                 " on conflict (kind, user_id, idempotency_key) do update set updated_at = provisioning_sagas.updated_at"
                 " returning id",
-                [idempotency_key, user_id, name, kind, user_sub],
+                [idempotency_key, user_id, name, deployment_type, data_region, user_sub],
             ).fetchone()
         return self.resume(str(row["id"]))
 
     def resume(self, saga_id: str) -> SagaResult:
         saga = self._load(saga_id)
-        if saga["state"] in {"completed", "compensated", "failed"}:
+        if saga["state"] == "compensating":
+            return self.compensate(saga_id)
+        if saga["state"] != "running":
             return self._result(saga)
         try:
             for step in STEPS[STEPS.index(saga["step"]) + 1 if saga["step"] in STEPS else 0 :]:
                 getattr(self, f"_step_{step}")(saga)
                 saga = self._advance(saga_id, step)
             return self._finish(saga_id, "completed")
-        except (Auth0Error, KeyProviderError, SagaError) as exc:
-            attempts = self._bump(saga_id, str(exc))
-            if attempts >= MAX_ATTEMPTS:
-                self.compensate(saga_id)
+        except (Auth0Error, KeyProviderError, SagaError, psycopg.Error) as exc:
+            attempts = self._bump(saga_id, f"{type(exc).__name__}: {exc}")
+            if is_permanent(exc) or attempts >= self.max_attempts:
+                # a compensation that fails stays `compensating`; the worker resumes it (`due`)
+                with contextlib.suppress(Auth0Error, KeyProviderError, psycopg.OperationalError):
+                    return self.compensate(saga_id)
             return self._result(self._load(saga_id))
 
+    def due(self) -> list[str]:
+        """Sagas the worker should pick up now: running sagas whose backoff elapsed (a request that crashed counts as
+        one failure), and compensations that did not finish."""
+        with self._conn() as conn:
+            rows = conn.execute(
+                "select id from provisioning_sagas where kind = 'organization' and ("
+                " state = 'compensating' and updated_at < now() - make_interval(secs => %s)"
+                " or state = 'running' and updated_at < now() - make_interval(secs =>"
+                " least(%s, %s * power(2, greatest(attempts - 1, 0))))"
+                ") order by updated_at limit 100",
+                [self.backoff_base, BACKOFF_CAP_SECONDS, self.backoff_base],
+            ).fetchall()
+        return [str(r["id"]) for r in rows]
+
     def compensate(self, saga_id: str) -> SagaResult:
+        """Undo the completed steps in reverse order. Idempotent: an interrupted compensation resumes."""
         saga = self._load(saga_id)
+        if saga["state"] in {"completed", "compensated"}:
+            return self._result(saga)
         self._set(saga_id, state="compensating")
-        if saga["auth0_org_id"] and self._auth0:
+        org_id = saga["org_id"]
+        if org_id:  # membership (6)
+            with self._conn() as conn:
+                conn.execute(
+                    "delete from memberships where org_id = %s and user_id = %s",
+                    [org_id, saga["user_id"]],
+                )
+        if saga["auth0_org_id"] and self._auth0:  # auth0_member (5) goes with auth0_org (4)
             self._auth0.delete_organization(saga["auth0_org_id"])
-        for ref in (saga["kms_replica_ref"], saga["kms_key_ref"]):
+            self._set(saga_id, auth0_org_id=None)
+            if org_id:
+                with self._conn() as conn:
+                    conn.execute(
+                        "update organizations set auth0_org_id = null where id = %s", [org_id]
+                    )
+        for ref in (
+            saga["kms_replica_ref"],
+            saga["kms_key_ref"],
+        ):  # audit_key (3) is wrapped by kms_key (2)
             if ref:
                 # already pending deletion: the inventory diff still shows it scheduled
                 with contextlib.suppress(KeyProviderError):
-                    self._provider.schedule_deletion(ref, window_days=30)
-        with self._conn() as conn:
-            if saga["org_id"]:
+                    self._provider.schedule_deletion(ref, window_days=KEY_DELETION_WINDOW_DAYS)
+        if org_id:  # org_row (1) stays `pending`
+            with self._conn() as conn:
                 conn.execute(
-                    "update org_keys set state = 'pending_deletion' where org_id = %s",
-                    [saga["org_id"]],
+                    "update org_keys set state = 'pending_deletion' where org_id = %s and state <> 'destroyed'",
+                    [org_id],
                 )
-                conn.execute("delete from memberships where org_id = %s", [saga["org_id"]])
         return self._finish(saga_id, "compensated")
 
     # --- steps ----------------------------------------------------------------------------------------------
@@ -132,9 +222,9 @@ class OrganizationSaga:
         data = saga["input"]
         with self._conn() as conn:
             org = conn.execute(
-                "insert into organizations (name, kind, status, created_by) values (%s, %s, 'pending', %s)"
-                " returning id",
-                [data["name"], data["kind"], saga["user_id"]],
+                "insert into organizations (name, kind, region, status, created_by)"
+                " values (%s, %s, %s, 'pending', %s) returning id",
+                [data["name"], data["deployment_type"], data["data_region"], saga["user_id"]],
             ).fetchone()
             conn.execute(
                 "update provisioning_sagas set org_id = %s where id = %s", [org["id"], saga["id"]]
@@ -158,6 +248,7 @@ class OrganizationSaga:
         if not replica and self._replica_region and hasattr(self._provider, "replicate"):
             replica = self._provider.replicate(saga["kms_key_ref"], self._replica_region)  # type: ignore[attr-defined]
             self._set(saga["id"], kms_replica_ref=replica)
+            saga["kms_replica_ref"] = replica
         with self._conn() as conn:
             conn.execute(
                 "insert into org_keys (org_id, key_version, provider, key_ref, replica_ref)"
@@ -170,30 +261,14 @@ class OrganizationSaga:
             )
 
     def _step_audit_key(self, saga: dict[str, Any]) -> None:
-        org_id = str(saga["org_id"])
-        today = datetime.now(UTC)
-        month = date(today.year, today.month, 1)
+        # the key ring's audit key format and encryption context, so the audit chain can open it (KD-10)
         with self._conn() as conn:
-            exists = conn.execute(
-                "select 1 from audit_keys where org_id = %s and workspace_id is null and month = %s",
-                [org_id, month],
-            ).fetchone()
-            if exists:
-                return
-            private, public = generate_keypair()
-            wrapped = self._provider.wrap(
-                saga["kms_key_ref"], private, encryption_context(org_id, None, f"audit_key:{month}")
-            )
-            conn.execute(
-                "insert into audit_keys (org_id, month, public_key, wrapped_private_key, wrapped_by)"
-                " values (%s, %s, %s, %s, (select max(key_version) from org_keys where org_id = %s))",
-                [org_id, month, public, wrapped, org_id],
-            )
+            self._ring.ensure_audit_key(conn, str(saga["org_id"]), None, datetime.now(UTC).date())
 
     def _step_auth0_org(self, saga: dict[str, Any]) -> None:
         if not self._auth0 or saga["auth0_org_id"]:
             return
-        name = _slug(saga["input"]["name"])
+        name = auth0_org_name(str(saga["id"]), saga["input"]["name"])
         auth0_id = self._auth0.find_organization(name) or self._auth0.create_organization(
             name=name,
             display_name=saga["input"]["name"],
@@ -236,7 +311,11 @@ class OrganizationSaga:
                 actor_id=saga["user_id"],
                 target_type="organization",
                 target_id=saga["org_id"],
-                payload={"saga": str(saga["id"]), "kind": saga["input"]["kind"]},
+                payload={
+                    "saga": str(saga["id"]),
+                    "kind": saga["input"]["deployment_type"],
+                    "region": saga["input"]["data_region"],
+                },
             )
 
     # --- persistence ----------------------------------------------------------------------------------------
@@ -281,4 +360,10 @@ class OrganizationSaga:
 
     @staticmethod
     def _result(saga: dict[str, Any]) -> SagaResult:
-        return SagaResult(str(saga["id"]), saga["org_id"], saga["state"], saga["step"])
+        return SagaResult(
+            str(saga["id"]),
+            saga["org_id"],
+            saga["state"],
+            saga["step"],
+            int(saga.get("attempts") or 0),
+        )

@@ -4,9 +4,28 @@
   "title": "Role x route allow-list (blueprint 5.2, 15, 17.1)",
   "type": "object",
   "additionalProperties": false,
-  "required": ["version", "routes"],
+  "required": ["version", "step_up", "routes"],
+  "$defs": {"strength": {"enum": ["passkey", "webauthn_mfa", "otp_mfa", "password"]}},
   "properties": {
     "version": {"const": 1},
+    "step_up": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["max_age", "strength"],
+      "properties": {
+        "max_age": {"type": "integer", "minimum": 1, "maximum": 300},
+        "strength": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["super_admin", "admin", "tenant"],
+          "properties": {
+            "super_admin": {"$ref": "#/$defs/strength"},
+            "admin": {"$ref": "#/$defs/strength"},
+            "tenant": {"$ref": "#/$defs/strength"}
+          }
+        }
+      }
+    },
     "routes": {
       "type": "array",
       "minItems": 1,
@@ -24,6 +43,12 @@
             "items": {"enum": ["public", "authenticated", "super_admin", "admin", "tenant"]}
           },
           "step_up": {"type": "boolean"},
+          "step_up_actions": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": {"type": "string", "pattern": "^[a-z_]+$"}
+          },
           "feature": {"type": "string"}
         }
       }

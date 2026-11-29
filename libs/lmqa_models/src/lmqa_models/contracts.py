@@ -9,7 +9,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from functools import cache
-from typing import Any
+from typing import Any, cast
 
 import yaml
 
@@ -109,7 +109,7 @@ def _load(name: str) -> dict[str, Any]:
         data = yaml.safe_load(fh)
     if not isinstance(data, dict):
         raise ValueError(f"contracts/{name} must be a mapping")
-    return data
+    return cast("dict[str, Any]", data)
 
 
 def transition(machine: str, action: str) -> Transition | None:
@@ -130,6 +130,19 @@ class RouteRule:
     roles: frozenset[str]
     step_up: bool = False
     feature: str | None = None
+    # For routes with an `{action}` path parameter: only these actions step up (empty: `step_up` decides alone).
+    step_up_actions: frozenset[str] = frozenset()
+
+    def requires_step_up(self, action: str | None = None) -> bool:
+        return self.step_up or (action is not None and action in self.step_up_actions)
+
+
+@dataclass(frozen=True)
+class StepUpPolicy:
+    """The `step_up` block of contracts/authz-matrix.yaml (R-2.5, R-24): freshness and per-role strength."""
+
+    max_age: int
+    strength: dict[str, str]
 
 
 def route_rules() -> dict[tuple[str, str], RouteRule]:
@@ -137,9 +150,20 @@ def route_rules() -> dict[tuple[str, str], RouteRule]:
     out: dict[tuple[str, str], RouteRule] = {}
     for route in _load("authz-matrix.yaml")["routes"]:
         out[(route["method"].upper(), route["path"])] = RouteRule(
-            frozenset(route["roles"]), bool(route.get("step_up", False)), route.get("feature")
+            frozenset(route["roles"]),
+            bool(route.get("step_up", False)),
+            route.get("feature"),
+            frozenset(route.get("step_up_actions", ())),
         )
     return out
+
+
+def step_up_policy() -> StepUpPolicy:
+    """Per-role step-up strength and the maximum authentication age, from contracts/authz-matrix.yaml."""
+    block = _load("authz-matrix.yaml")["step_up"]
+    return StepUpPolicy(
+        int(block["max_age"]), {str(k): str(v) for k, v in block["strength"].items()}
+    )
 
 
 @cache
@@ -157,7 +181,7 @@ def features() -> dict[str, bool]:
     )
     env = merged_env()
     app_env = env.get("APP_ENV", "local")
-    out = {}
+    out: dict[str, bool] = {}
     for name, spec in data.items():
         value = bool(spec.get("enabled", False))
         override = env.get(f"FEATURE_{name.upper()}", "").strip().lower()

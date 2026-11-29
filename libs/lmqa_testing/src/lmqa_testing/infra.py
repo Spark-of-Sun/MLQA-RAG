@@ -12,7 +12,7 @@ import secrets
 import socket
 import time
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, cast
 
 import boto3
 import httpx
@@ -52,7 +52,7 @@ def qdrant_version(infra: InfraSettings | None = None) -> str:
 
 def valkey_client(user: str, infra: InfraSettings | None = None, **kwargs: Any) -> valkey.Valkey:
     infra = infra or load_infra_settings()
-    return valkey.Valkey.from_url(
+    return valkey.Valkey.from_url(  # pyright: ignore[reportUnknownMemberType]  # valkey leaves **kwargs untyped
         infra.valkey_url,
         username=user,
         password=infra.valkey_password(user),
@@ -63,7 +63,10 @@ def valkey_client(user: str, infra: InfraSettings | None = None, **kwargs: Any) 
 
 def valkey_version(infra: InfraSettings | None = None) -> str:
     with valkey_client("doctor", infra) as client:
-        info = client.info("server")
+        info = cast(
+            "dict[str, Any]",
+            client.info("server"),  # pyright: ignore[reportUnknownMemberType]  # valkey leaves **kwargs untyped
+        )  # sync client: a dict, never an Awaitable
     return str(info["valkey_version"])
 
 
@@ -91,7 +94,7 @@ def server_versions() -> dict[str, str]:
 def s3_client(role: str, infra: InfraSettings | None = None) -> Any:
     infra = infra or load_infra_settings()
     access, secret = infra.object_store_credentials(role)
-    return boto3.client(
+    return boto3.client(  # pyright: ignore[reportUnknownMemberType]  # boto3-stubs overloads include services not installed
         "s3",
         endpoint_url=infra.object_store_endpoint,
         aws_access_key_id=access,
@@ -119,7 +122,7 @@ class Capabilities:
     checksum_accepted: bool = False
     checksum_mismatch_rejected: bool = False
     scoped_credentials: bool = False
-    errors: dict[str, str] = field(default_factory=dict)
+    errors: dict[str, str] = field(default_factory=dict[str, str])
 
     @property
     def all_ok(self) -> bool:
@@ -282,7 +285,7 @@ def clamd_command(command: bytes, infra: InfraSettings | None = None) -> str:
     infra = infra or load_infra_settings()
     with socket.create_connection((infra.clamav_host, infra.clamav_port), timeout=TIMEOUT) as sock:
         sock.sendall(b"z" + command + b"\0")
-        chunks = []
+        chunks: list[bytes] = []
         while chunk := sock.recv(4096):
             chunks.append(chunk)
     return b"".join(chunks).rstrip(b"\0").decode()

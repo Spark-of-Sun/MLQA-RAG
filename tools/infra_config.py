@@ -26,9 +26,9 @@ INFRA_DIR = ROOT / "data" / "infra"
 _BASE = "-@all +@connection +acl|whoami +@read +@write +@keyspace +@string +@hash +@list +@set +@sortedset +@scripting"
 VALKEY_RULES = {
     "gateway": f"~pv:* ~rl:* ~idem:* ~ctx:* resetchannels &revocation:* {_BASE} +@pubsub -@dangerous",
-    "identity": f"~pv:* resetchannels &revocation:* {_BASE} +@pubsub -@dangerous",
-    "retrieval": f"~scope:* resetchannels {_BASE} -@dangerous",
-    "generation": f"~cache:* resetchannels {_BASE} -@dangerous",
+    "identity": f"~pv:* ~code:* ~ctx:jti:* resetchannels &revocation:* {_BASE} +@pubsub -@dangerous",
+    "retrieval": f"~scope:* ~ctx:jti:* resetchannels {_BASE} -@dangerous",
+    "generation": f"~cache:* ~ctx:jti:* resetchannels {_BASE} -@dangerous",
     "frontend": f"~sess:* resetchannels {_BASE} -@dangerous",
     "doctor": "resetkeys resetchannels -@all +ping +info +acl|whoami",
     "test": f"~lmqa-test:* resetchannels &lmqa-test:* {_BASE} +@pubsub -@dangerous",

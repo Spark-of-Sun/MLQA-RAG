@@ -3,21 +3,17 @@
 * `PrincipalCache` + `RevocationConsumer`: principals are resolved from `principal_v` and cached for at most 30 s;
   a revocation message (Valkey `revocation:principal`, or the PostgreSQL `lmqa_revocation` NOTIFY as fallback)
   drops the entry and cuts the user's open streams at once. SLO: p99 <= 2 s with pub/sub healthy, <= 5 s without.
-* `RateLimiter`: a sliding-window counter in Valkey shared by every replica; when Valkey is down it falls back to a
-  conservative per-process limit (half the configured rate), so decisions stay correct and never fail open.
-* `IdempotencyStore`: `Idempotency-Key` on state-changing calls; a replay with the same key and body returns the
-  original response; a different body with the same key is a 409.
-* `step_up_challenge`: the RFC 9470 response when authentication is too old or too weak.
+* Rate limits, quotas and idempotency keys live in `gateway.limits` (Valkey, fail closed; task 7.10).
+* `step_up_decision` + `step_up_challenge`: per-role step-up (R-2.5, R-24) from the verified token's `auth_time`
+  and auth strength, and the RFC 9470 response when authentication is too old or too weak.
 """
 
 from __future__ import annotations
 
-import hashlib
-import json
 import logging
 import threading
 import time
-from collections import defaultdict, deque
+from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
@@ -25,7 +21,16 @@ from typing import Any
 import valkey
 from fastapi.responses import JSONResponse
 
-from lmqa_auth.strength import PHISHING_RESISTANT, at_least
+from lmqa_auth.strength import (
+    AUTH_STRENGTHS,
+    PASSKEY,
+    PHISHING_RESISTANT,
+    RANK,
+    at_least,
+    normalize,
+)
+from lmqa_models.contracts import StepUpPolicy
+from lmqa_models.settings import ConfigError
 
 log = logging.getLogger("gateway.trust")
 REVOCATION_CHANNEL = "revocation:principal"
@@ -147,111 +152,70 @@ class RevocationConsumer:
                 time.sleep(1.0)  # the PostgreSQL listener keeps working meanwhile
 
 
-# --- rate limits ----------------------------------------------------------------------------------------------
-
-
-class RateLimiter:
-    _LUA = """
-    local key, now, window, limit = KEYS[1], tonumber(ARGV[1]), tonumber(ARGV[2]), tonumber(ARGV[3])
-    redis.call('ZREMRANGEBYSCORE', key, 0, now - window)
-    local n = redis.call('ZCARD', key)
-    if n >= limit then return 0 end
-    redis.call('ZADD', key, now, ARGV[4])
-    redis.call('PEXPIRE', key, window)
-    return 1
-    """
-
-    def __init__(self, client: valkey.Valkey | None) -> None:
-        self._client = client
-        self._script = client.register_script(self._LUA) if client else None
-        self._local: dict[str, deque[float]] = defaultdict(deque)
-        self._lock = threading.Lock()
-        self.fallbacks = 0
-
-    def allow(self, scope: str, limit: int, window_seconds: float = 60.0) -> bool:
-        now_ms = int(time.time() * 1000)
-        if self._script is not None:
-            try:
-                member = f"{now_ms}-{threading.get_ident()}-{time.perf_counter_ns()}"
-                return bool(
-                    self._script(
-                        keys=[f"rl:{scope}"],
-                        args=[now_ms, int(window_seconds * 1000), limit, member],
-                    )
-                )
-            except valkey.exceptions.ConnectionError, valkey.exceptions.TimeoutError, OSError:
-                self.fallbacks += 1
-        return self._allow_local(scope, max(1, limit // 2), window_seconds)
-
-    def _allow_local(self, scope: str, limit: int, window: float) -> bool:
-        now = time.monotonic()
-        with self._lock:
-            q = self._local[scope]
-            while q and q[0] <= now - window:
-                q.popleft()
-            if len(q) >= limit:
-                return False
-            q.append(now)
-            return True
-
-
-# --- idempotency ----------------------------------------------------------------------------------------------
-
-
-class IdempotencyConflictError(Exception):
-    pass
-
-
-class IdempotencyStore:
-    """Backed by the `idempotency_keys` table (24 h), written in the same transaction as the action's audit."""
-
-    def __init__(self, conn_factory: Callable[[], Any]) -> None:
-        self._conn = conn_factory
-
-    @staticmethod
-    def digest(method: str, path: str, body: bytes) -> str:
-        return hashlib.sha256(method.encode() + b"\0" + path.encode() + b"\0" + body).hexdigest()
-
-    def lookup(self, user_id: str, key: str, digest: str) -> tuple[int, Any] | None:
-        with self._conn() as conn:
-            row = conn.execute(
-                "select request_sha256, status_code, response from idempotency_keys"
-                " where user_id = %s and key = %s and expires_at > now()",
-                [user_id, key],
-            ).fetchone()
-        if not row:
-            return None
-        if row["request_sha256"] != digest:
-            raise IdempotencyConflictError
-        return (
-            (int(row["status_code"]), row["response"]) if row["status_code"] is not None else None
-        )
-
-    def store(  # noqa: PLR0913, PLR0917 - one linear flow; splitting it is a DEV-33 follow-up
-        self,
-        user_id: str,
-        key: str,
-        method: str,
-        path: str,
-        digest: str,
-        status: int,
-        response: Any,
-    ) -> None:
-        with self._conn() as conn:
-            conn.execute(
-                "insert into idempotency_keys (key, user_id, method, path, request_sha256, status_code, response)"
-                " values (%s, %s, %s, %s, %s, %s, %s::jsonb) on conflict (user_id, key) do nothing",
-                [key, user_id, method, path, digest, status, json.dumps(response, default=str)],
-            )
-
-
 # --- step-up (RFC 9470) ---------------------------------------------------------------------------------------
 
 
-def needs_step_up(strength: str, auth_time: int | None, *, required: str, max_age: int) -> bool:
-    if not at_least(strength, required):
-        return True
-    return auth_time is None or time.time() - auth_time > max_age
+# An `auth_time` this far in the future is treated as forged or broken, never as fresh.
+STEP_UP_CLOCK_SKEW = 60
+
+
+@dataclass(frozen=True)
+class StepUpChallenge:
+    required: str  # an lmqa_auth.strength name
+    max_age: int  # seconds
+
+
+def effective_step_up_policy(
+    contract: StepUpPolicy, override: str, *, app_env: str
+) -> StepUpPolicy:
+    """The contract's step-up policy with the testing-only `POLICY_STEP_UP_STRENGTH` applied.
+
+    An empty override returns `contract` unchanged. Otherwise the override replaces the strength of every role the
+    contract lists; `max_age` is kept, so only the factor changes. An unknown name is refused in every environment.
+    With APP_ENV=production (the same switch that ignores FEATURE_* overrides) an override weaker than any role's
+    contract strength is refused, so the gateway does not start (fail closed)."""
+    if not override:
+        return contract
+    if override not in RANK:
+        msg = f"POLICY_STEP_UP_STRENGTH must be one of {', '.join(AUTH_STRENGTHS)} or empty"
+        raise ConfigError(msg)
+    weaker = sorted(role for role, s in contract.strength.items() if not at_least(override, s))
+    if weaker and app_env == "production":
+        msg = (
+            f"POLICY_STEP_UP_STRENGTH={override} is weaker than the step-up strength required for "
+            f"{', '.join(weaker)}; it is a testing-only override and is refused when APP_ENV=production"
+        )
+        raise ConfigError(msg)
+    if weaker:
+        log.warning(
+            "POLICY_STEP_UP_STRENGTH=%s lowers step-up for %s (testing only; refused in production)",
+            override,
+            ", ".join(weaker),
+        )
+    return StepUpPolicy(contract.max_age, dict.fromkeys(contract.strength, override))
+
+
+def step_up_decision(  # noqa: PLR0913 - every input is part of the decision (design Property 7)
+    role: str,
+    strength: str,
+    auth_time: int | None,
+    *,
+    policy: StepUpPolicy,
+    now: float,
+    max_age: int | None = None,
+) -> StepUpChallenge | None:
+    """None when the request may run; otherwise the challenge to send. Inputs come from the verified token only.
+
+    The role's strength comes from `policy` (an unlisted role needs the strongest, `passkey`). The authentication
+    must be at most `min(policy.max_age, max_age)` seconds old; `max_age` lets `Policy.step_up_max_age` only
+    tighten the contract's 300 s."""
+    required = policy.strength.get(role, PASSKEY)
+    limit = min(policy.max_age, max_age) if max_age else policy.max_age
+    age = None if auth_time is None else now - auth_time
+    fresh = age is not None and -STEP_UP_CLOCK_SKEW <= age <= limit
+    if fresh and at_least(normalize(strength), required):
+        return None
+    return StepUpChallenge(required, limit)
 
 
 def step_up_challenge(required: str, max_age: int) -> JSONResponse:
@@ -262,7 +226,13 @@ def step_up_challenge(required: str, max_age: int) -> JSONResponse:
         f'acr_values="{acr}", max_age={max_age}'
     )
     return JSONResponse(
-        {"detail": "step_up_required", "acr_values": acr, "max_age": max_age},
+        {
+            "detail": "step_up_required",
+            "error": "insufficient_user_authentication",
+            "required_strength": required,
+            "acr_values": acr,
+            "max_age": max_age,
+        },
         status_code=401,
         headers={"WWW-Authenticate": header},
     )

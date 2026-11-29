@@ -22,8 +22,10 @@ Prerequisites: Docker (your user in the `docker` group), [uv](https://docs.astra
    **Answer model:** set `LLM_PROVIDER` and `LLM_MODEL` in `.env` and restart; no code change. Providers: `gemini`
    (default), `anthropic`, `openai`, `groq`, `openrouter`, `deepseek`, `mistral`, `together`, `ollama` (local),
    or `openai_compatible` with `LLM_BASE_URL`. Set the provider's key (for example `GROQ_API_KEY`).
-   `LLM_FALLBACK_MODELS` may mix providers: `gemini-3.5-flash-lite,anthropic:<model>`. Embeddings always use
-   Gemini, so `GEMINI_API_KEY` is required whichever provider answers.
+   The model chain is set per organization: `LLM_ORG_MODELS=*=<model>|<model>|...` lists same-provider models
+   tried in order (the `*` entry covers every organization without its own). Another provider is used only for
+   organizations listed in `LLM_ORG_FALLBACKS` (`<org id>=anthropic:<model>`). `LLM_FALLBACK_MODELS` is deprecated;
+   see `.env.example`. Embeddings always use Gemini, so `GEMINI_API_KEY` is required whichever provider answers.
 2. **Auth0 dashboard** (once):
    - Applications → your *Regular Web Application*:
      Allowed Callback URLs `http://localhost:3000/auth/callback`, Allowed Logout URLs `http://localhost:3000`,
@@ -86,6 +88,18 @@ uv run python tools/auth_harness.py url --label demo-alice   # open the URL and 
 Labels: `demo-alice`, `demo-bob`, `demo-carol`, `demo-dave`, `demo-erin`, `demo-frank` (`make demo`),
 `demo-newcomer` (`make demo-web`), `eval-owner`, `eval-admin` (`make eval`). The stored refresh token keeps each
 session alive (`tools/real_identity.py`); a missing variable or label stops the command with a message naming it.
+
+Headless real login through the BFF (local/testing only; Playwright Chromium, `uv run playwright install chromium`):
+
+```sh
+uv run python tools/e2e/test_users.py                       # creates 3 test accounts, passwords go to .env only
+uv run python tools/e2e/login.py login --role superadmin    # or admin | member; session in data/e2e/<role>.json
+uv run python tools/e2e/login.py claims --role superadmin   # claim NAMES of the BFF access token, ages only
+uv run python tools/e2e/login.py org-code                   # Super Admin "Generate code", step-up included
+uv run python tools/e2e/login.py flow                       # org code, admin join+approval, admin code, member
+```
+
+`claims` uses the dev-only route `GET /api/dev/token-claims` (frontend), which answers 404 unless `APP_ENV=local`.
 
 ## Layout (blueprint 18)
 

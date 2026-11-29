@@ -1,6 +1,7 @@
 """Streaming generation for sentence-gated delivery (blueprint 11.4, 11.6, G6.1, G6.2, G6.10).
 
-The model writes plain sentences with inline citation tags (`[S1][S3]`) instead of one JSON object, so the
+The model writes plain sentences with inline citation tags (`[chunk_1][chunk_3]`, see
+`lmqa_models.citations`) instead of one JSON object, so the
 validator can judge and release sentence by sentence. `stream_answer` yields text deltas from the first model in
 the chain that accepts the request; once a model has produced output it is never swapped mid-answer (a second
 model would start a different answer). Cancellation (`cancel` set by the gateway when the client disconnects or the
@@ -14,18 +15,23 @@ from __future__ import annotations
 
 import json
 import threading
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 
 import httpx
 
-from generation.prompts import Turn, answer_user_prompt, estimate_tokens, load_prompts
-from lmqa_models.envfile import ROOT
+from generation.prompts import (
+    Turn,
+    answer_user_prompt,
+    assert_alias_only,
+    estimate_tokens,
+    load_prompts,
+    pinned_settings,
+)
+from generation.tokens import COUNT_TIMEOUT_SECONDS, BudgetError, TokenCounter, fit_prompt
 from lmqa_models.rag import Source
 from lmqa_models.settings import PROVIDERS, Settings
 
-STREAM_TEMPLATE = ROOT / "prompts" / "templates" / "answer_stream.md"
-DELIMITER_COST = 40
 SAFETY_MARGIN = 300
 
 
@@ -51,21 +57,21 @@ class StreamState:
     cancel: threading.Event = field(default_factory=threading.Event)
 
 
-def budget_prompt(
+def budget_prompt(  # noqa: PLR0913 - keyword-only options of one prompt
     settings: Settings,
     question: str,
     sources: list[Source],
     *,
     history: list[Turn] | None = None,
     standalone: str | None = None,
+    identifiers: Iterable[str] = (),
 ) -> BudgetedPrompt:
+    """`settings` are the organization's (`Settings.for_org`): its chain, keys and budget. `sources` come from
+    `generation.ledger.load_ledger` (the request's ledger read under the requester's RLS); `identifiers` are the
+    global IDs those rows carried, none of which may reach the model (R-31.4). The prompt is counted by the
+    provider's tokenizer and fitted to the budget (R-45.1, R-45.2); `kept` holds the original chunks."""
     prompts = load_prompts()
-    system = (
-        STREAM_TEMPLATE.read_text(encoding="utf-8")
-        if STREAM_TEMPLATE.is_file()
-        else prompts.answer_system
-    )
-    budget = settings.context_budget_tokens
+    system = prompts.answer_stream_system  # hash-checked against prompts/registry.toml (R-49.1)
     recent = (history or [])[-4:]
     fixed = (
         estimate_tokens(system)
@@ -73,23 +79,36 @@ def budget_prompt(
         + SAFETY_MARGIN
         + sum(estimate_tokens(t.question) + min(estimate_tokens(t.answer), 250) for t in recent)
     )
-    kept: list[Source] = []
-    dropped: list[tuple[str, str]] = []
-    used = fixed
-    for s in sources:
-        cost = s.token_count + DELIMITER_COST
-        if used + cost > budget:
-            dropped.append((s.chunk_id, "token_budget"))
-            continue
-        kept.append(s)
-        used += cost
-    user = answer_user_prompt(question, kept, recent, standalone, "")
-    total = estimate_tokens(system) + estimate_tokens(user)
-    if total > budget + SAFETY_MARGIN:
-        raise StreamError(
-            "assembled prompt exceeds the token budget"
-        )  # invariant G6.1, never expected
-    return BudgetedPrompt(system, user, kept, dropped, total, prompts.sha256)
+    chain = _usable(pinned_settings(settings, "answer_stream"))
+    with httpx.Client(timeout=httpx.Timeout(COUNT_TIMEOUT_SECONDS)) as http:
+        try:
+            fitted = fit_prompt(
+                counter=TokenCounter(settings, http),
+                chain=chain,
+                budget=settings.context_budget_tokens,
+                system=system,
+                sources=sources,
+                build_user=lambda shown: answer_user_prompt(
+                    question, shown, recent, standalone, ""
+                ),
+                fixed_tokens=fixed,
+                compression=settings.llm_compression,
+            )
+        except BudgetError as exc:
+            raise StreamError(str(exc)) from exc
+    assert_alias_only(fitted.user, sources, identifiers)
+    return BudgetedPrompt(
+        system, fitted.user, fitted.kept, fitted.dropped, fitted.count.tokens, prompts.sha256
+    )
+
+
+def _usable(settings: Settings) -> list[tuple[str, str]]:
+    """Chain entries whose provider has its endpoint and, where one is needed, its key."""
+    return [
+        (p, m)
+        for p, m in settings.llm_chain
+        if settings.llm_base_url(p) and not (PROVIDERS[p].get("key") and not settings.llm_key(p))
+    ]
 
 
 def _gemini(  # noqa: PLR0913, PLR0917 - one linear flow; splitting it is a DEV-33 follow-up
@@ -104,7 +123,7 @@ def _gemini(  # noqa: PLR0913, PLR0917 - one linear flow; splitting it is a DEV-
     body = {
         "systemInstruction": {"parts": [{"text": p.system}]},
         "contents": [{"role": "user", "parts": [{"text": p.user}]}],
-        "generationConfig": {"maxOutputTokens": s.llm_max_output_tokens, "temperature": 0},
+        "generationConfig": {"maxOutputTokens": s.output_cap, "temperature": 0},
     }
     url = f"{base}/models/{model}:streamGenerateContent?alt=sse"
     with http.stream("POST", url, json=body, headers={"x-goog-api-key": key}) as resp:
@@ -138,7 +157,7 @@ def _openai(  # noqa: PLR0913, PLR0917 - one linear flow; splitting it is a DEV-
         "model": model,
         "stream": True,
         "stream_options": {"include_usage": True},
-        "max_tokens": s.llm_max_output_tokens,
+        "max_tokens": s.output_cap,
         "temperature": 0,
         "messages": [{"role": "system", "content": p.system}, {"role": "user", "content": p.user}],
     }
@@ -174,7 +193,7 @@ def _anthropic(  # noqa: PLR0913, PLR0917 - one linear flow; splitting it is a D
     body = {
         "model": model,
         "stream": True,
-        "max_tokens": s.llm_max_output_tokens,
+        "max_tokens": s.output_cap,
         "temperature": 0,
         "system": p.system,
         "messages": [{"role": "user", "content": p.user}],
@@ -203,11 +222,15 @@ def _anthropic(  # noqa: PLR0913, PLR0917 - one linear flow; splitting it is a D
 
 
 def stream_answer(settings: Settings, prompt: BudgetedPrompt, state: StreamState) -> Iterator[str]:
-    """Yield deltas from the first model in the chain that answers; StreamError when none does."""
+    """Yield deltas from the first model in the chain that answers; StreamError when none does. Only the models
+    that the `answer_stream` prompt version pins are tried (R-49)."""
     errors: list[str] = []
     timeout = httpx.Timeout(settings.llm_timeout_seconds, connect=10.0)
+    chain = pinned_settings(settings, "answer_stream").llm_chain
+    if not chain:
+        raise StreamError("no configured answer model is pinned for this prompt version")
     with httpx.Client(timeout=timeout) as http:
-        for provider, model in settings.llm_chain:
+        for provider, model in chain:
             kind = PROVIDERS.get(provider, {}).get("kind")
             base = settings.llm_base_url(provider)
             key = settings.llm_key(provider)

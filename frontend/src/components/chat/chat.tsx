@@ -8,8 +8,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { AnswerView } from "@/components/chat/answer-view";
 import { CitationPanel } from "@/components/chat/citation-panel";
 import { Alert, Spinner } from "@/components/ui";
+import { LocalTime } from "@/components/local-time";
 import { ApiError, api, errorMessage, notifyChatsChanged } from "@/lib/api-client";
-import { timeAgo } from "@/lib/format";
 import type { Answer, ChatDetail, ChatSummary, Citation } from "@/lib/types";
 
 type Turn = { key: string; question: string; answer?: Answer; error?: string };
@@ -193,7 +193,7 @@ export function Chat({
                       <span className="block text-xs font-medium text-brand-700">Continue where you left off</span>
                       <span className="block truncate text-sm text-ink-800">{lastChat.title}</span>
                     </span>
-                    <span className="shrink-0 text-xs text-ink-500">{timeAgo(lastChat.updated_at)}</span>
+                    <span className="shrink-0 text-xs text-ink-500"><LocalTime iso={lastChat.updated_at} format="ago" empty="never" /></span>
                   </Link>
                 )}
                 <div className="mx-auto mt-6 grid max-w-xl gap-2">

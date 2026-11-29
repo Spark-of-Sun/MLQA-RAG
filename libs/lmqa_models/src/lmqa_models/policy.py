@@ -43,6 +43,9 @@ class Policy:
     backup_retention_days: int = 35
     workspace_seal_after: int = 30 * DAY
     review_due: int = 72 * HOUR
+    # Testing only: an lmqa_auth.strength name that replaces every role's step-up strength (`max_age` still applies).
+    # Empty: the contract's strengths. The gateway refuses a weaker value at startup when APP_ENV=production.
+    step_up_strength: str = ""
 
     def wait_for(self, kind: str) -> int:
         return {
@@ -88,13 +91,17 @@ def load_policy(env: dict[str, str] | None = None) -> Policy:
     """`POLICY_<FIELD>` overrides a value (seconds or count), e.g. POLICY_WALL_LIFT_WAIT=5 in tests.
 
     An empty, blank or non-integer value falls back to the design default in `Policy` (for example
-    `POLICY_STEP_UP_MAX_AGE=` gives 300 s and `POLICY_WALL_LIFT_WAIT=` gives 24 h)."""
+    `POLICY_STEP_UP_MAX_AGE=` gives 300 s and `POLICY_WALL_LIFT_WAIT=` gives 24 h). `POLICY_STEP_UP_STRENGTH` is a
+    strength name, kept as given (lower-cased); the gateway validates it (`gateway.trust.effective_step_up_policy`)."""
     env = merged_env() if env is None else env
-    values = {}
+    values: dict[str, int | str] = {}
     for name, default in asdict(Policy()).items():
         raw = (env.get(f"POLICY_{name.upper()}") or "").strip()
-        values[name] = int(raw) if raw.lstrip("-").isdigit() else default
-    return Policy(**values)
+        if isinstance(default, str):
+            values[name] = raw.lower()
+        else:
+            values[name] = int(raw) if raw.lstrip("-").isdigit() else default
+    return Policy(**values)  # type: ignore[arg-type]
 
 
 def lint_production(policy: Policy) -> list[str]:

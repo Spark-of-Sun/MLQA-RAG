@@ -3,7 +3,7 @@
   LMQA_ACCESS_TOKEN=<Auth0 access token> python tools/load_corpus.py --email admin@example.com
       [--api http://127.0.0.1:8000] [--domain legal|medical|all] [--limit N]
       [--admin-code CODE --workspace-name NAME]       join an organization as admin first (onboarding API)
-      [--create-org NAME --kind legal|medical|both]   or create the organization first (onboarding API)
+      [--create-org NAME --kind K [--data-region R]]   or create the organization first (onboarding API)
 
 The token must be a real Auth0 access token for the main API audience, issued to the signed-in user (R-89.4); this
 tool never signs tokens and never writes to the database. Each document goes through POST /v1/documents, the same
@@ -19,6 +19,7 @@ import os
 import sys
 import time
 import tomllib
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -37,7 +38,13 @@ def onboard(api: httpx.Client, args: argparse.Namespace) -> dict[str, Any] | Non
         sys.exit(f"The token belongs to {me['user']['email']}, not {args.email}.")
     if me["membership"] is None and args.create_org:
         api.post(
-            "/v1/onboarding/organization", json={"name": args.create_org, "kind": args.kind}
+            "/v1/onboarding/organization",
+            json={
+                "name": args.create_org,
+                "kind": args.kind,
+                "data_region": args.data_region,
+                "idempotency_key": f"load-corpus-{uuid.uuid4()}",
+            },
         ).raise_for_status()
     elif me["membership"] is None and args.admin_code:
         api.post(
@@ -86,6 +93,11 @@ def main() -> int:
     ap.add_argument("--workspace-name", default="Corpus")
     ap.add_argument("--create-org", default="")
     ap.add_argument("--kind", choices=["legal", "medical", "both"], default="both")
+    ap.add_argument(
+        "--data-region",
+        choices=["us-east-1", "us-west-2", "eu-west-1", "eu-central-1"],
+        default="us-east-1",
+    )
     ap.add_argument("--timeout", type=float, default=600, help="seconds to wait for each document")
     args = ap.parse_args()
 

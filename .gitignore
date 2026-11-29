@@ -2,7 +2,6 @@
 .env
 .env.*
 !.env.example
-.env.example
 .secrets
 .secrets.*
 # retired settings files, merged into .env (only .env is read now)
@@ -15,6 +14,8 @@ __pycache__/
 *.pyc
 .venv/
 .pytest_cache/
+.coverage
+.coverage.*
 .hypothesis/
 .ruff_cache/
 dist/
@@ -22,6 +23,9 @@ dist/
 # node
 node_modules/
 .next/
+# Cloudflare (OpenNext/wrangler) build output: embeds server secrets
+.open-next/
+.wrangler/
 next-env.d.ts
 *.tsbuildinfo
 # local runtime data: uploaded originals
@@ -32,6 +36,7 @@ corpus/data/*
 
 # folders outside the product (.kiro/ and project-blueprint/ are versioned: spec and design, Q-15)
 agent_work
+qa-reports
 # build output that embeds server secrets
 .next-verify/
 **/.next-*/

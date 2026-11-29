@@ -1,10 +1,16 @@
-"""OCR with per-page confidence (blueprint 11.1, 6.5, G4.5).
+"""OCR with per-page confidence (blueprint 11.1 step 5, 6.5, G4.5; R-42 criteria 1 to 3).
 
 Pages without a usable text layer are rasterized with pypdfium2 (Apache-2.0/BSD; PyMuPDF is AGPL and avoided, 4.5)
-at 300 dpi and recognized with Tesseract 5 (`tesseract <png> stdout tsv`), which reports a confidence per word.
-A page's confidence is the character-weighted mean of its word confidences. Any page below `threshold` sends the
-document to `ocr_review`: those pages are quarantined (never embedded, never in Qdrant) until a person accepts or
-corrects them in the library's review screen (G4.5 property: no quarantined chunk is embedded).
+at 288 dpi (scale 4) and recognized with Tesseract 5 (`tesseract <png> stdout tsv`), which reports a confidence
+per word.
+
+A page's confidence is the character-weighted mean of its word confidences, as a fraction 0 to 1. The share of
+low-confidence words (below `LOW_WORD_CONFIDENCE`) is recorded with it. A page is quarantined when its confidence is
+below the threshold (default `DEFAULT_THRESHOLD` = 0.85, R-42.2) or when it yields no words at all. Quarantined pages
+become quarantined chunks: never embedded, never in the full-text index, never in Qdrant, and the document waits in
+`ocr_review` until a person accepts it (G4.5 property: no quarantined chunk is embedded).
+
+`recognize` is injectable (a PNG in, text and word confidences out) so the thresholds are tested without Tesseract.
 """
 
 from __future__ import annotations
@@ -14,11 +20,17 @@ import io
 import shutil
 import subprocess
 import tempfile
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-DEFAULT_THRESHOLD = 80.0  # percent; calibrated against the corpus CER floor in eval/floors.toml
-DPI = 300
+DEFAULT_THRESHOLD = 0.85  # R-42.2; per organization through `Ingestor(ocr_threshold=...)`
+LOW_WORD_CONFIDENCE = 0.6  # a word below this counts toward `low_share`
+SCALE = 4  # 288 dpi; pypdfium2 renders at 72 dpi times the scale
+
+# (text with one line per recognized line, [(word, confidence 0..1), ...])
+Recognized = tuple[str, list[tuple[str, float]]]
+Recognizer = Callable[[bytes], Recognized]
 
 
 class OcrUnavailableError(RuntimeError):
@@ -29,13 +41,35 @@ class OcrUnavailableError(RuntimeError):
 class OcrPage:
     number: int
     text: str
-    confidence: float
+    confidence: float  # 0..1, character-weighted mean of the word confidences
+    low_share: float  # share of words below LOW_WORD_CONFIDENCE
     quarantined: bool
 
 
 def needs_ocr(page_text: str) -> bool:
     letters = sum(ch.isalpha() for ch in page_text)
     return letters < 40  # scanned or image-only page
+
+
+def page_confidence(words: list[tuple[str, float]]) -> tuple[float, float]:
+    """(character-weighted mean confidence, share of low-confidence words); (0, 1) for a page with no words."""
+    total = sum(len(w) for w, _ in words)
+    if not total:
+        return 0.0, 1.0
+    mean = sum(len(w) * c for w, c in words) / total
+    low = sum(1 for _, c in words if c < LOW_WORD_CONFIDENCE) / len(words)
+    return mean, low
+
+
+def classify(number: int, recognized: Recognized, threshold: float = DEFAULT_THRESHOLD) -> OcrPage:
+    text, words = recognized
+    confidence, low = page_confidence(words)
+    quarantined = not text.strip() or confidence < threshold
+    return OcrPage(number, text, round(confidence, 4), round(low, 4), quarantined)
+
+
+def tesseract_available() -> bool:
+    return shutil.which("tesseract") is not None
 
 
 def _tesseract() -> str:
@@ -45,18 +79,22 @@ def _tesseract() -> str:
     return exe
 
 
-def ocr_png(png: bytes, *, lang: str = "eng") -> tuple[str, float]:
+def ocr_png(png: bytes, *, lang: str = "eng") -> Recognized:
+    """Tesseract on one PNG: the text and each word with its confidence as a fraction."""
     exe = _tesseract()
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "page.png"
         path.write_bytes(png)
-        out = subprocess.run(  # noqa: S603 - fixed argv; tesseract path from config, temp file path
-            [exe, str(path), "stdout", "-l", lang, "--psm", "3", "tsv"],
-            capture_output=True,
-            text=True,
-            timeout=120,
-            check=False,
-        )
+        try:
+            out = subprocess.run(  # noqa: S603 - fixed argv; tesseract from PATH, temp file path
+                [exe, str(path), "stdout", "-l", lang, "--psm", "3", "tsv"],
+                capture_output=True,
+                text=True,
+                timeout=120,
+                check=False,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise OcrUnavailableError("tesseract timed out") from exc
     if out.returncode != 0:
         raise OcrUnavailableError(f"tesseract failed ({out.returncode})")
     words: list[tuple[str, float]] = []
@@ -66,28 +104,31 @@ def ocr_png(png: bytes, *, lang: str = "eng") -> tuple[str, float]:
         conf = float(row.get("conf") or -1)
         if not text or conf < 0:
             continue
-        words.append((text, conf))
+        words.append((text, conf / 100.0))
         key = (int(row["block_num"]), int(row["par_num"]), int(row["line_num"]))
         lines.setdefault(key, []).append(text)
-    total = sum(len(w) for w, _ in words)
-    confidence = sum(len(w) * c for w, c in words) / total if total else 0.0
-    return "\n".join(" ".join(v) for _, v in sorted(lines.items())), confidence
+    return "\n".join(" ".join(v) for _, v in sorted(lines.items())), words
 
 
 def ocr_pdf_pages(
-    data: bytes, pages: list[int], *, threshold: float = DEFAULT_THRESHOLD
+    data: bytes,
+    pages: list[int],
+    *,
+    threshold: float = DEFAULT_THRESHOLD,
+    recognize: Recognizer | None = None,
 ) -> list[OcrPage]:
+    """OCR the given 1-based pages of a PDF. Raises OcrUnavailableError when Tesseract is missing or fails."""
     import pypdfium2 as pdfium
 
+    recognize = recognize or ocr_png
     pdf = pdfium.PdfDocument(data)
     out: list[OcrPage] = []
     try:
         for number in pages:
-            bitmap = pdf[number - 1].render(scale=DPI / 72).to_pil()
+            bitmap = pdf[number - 1].render(scale=SCALE).to_pil()
             buf = io.BytesIO()
             bitmap.save(buf, format="PNG")
-            text, conf = ocr_png(buf.getvalue())
-            out.append(OcrPage(number, text, conf, conf < threshold))
+            out.append(classify(number, recognize(buf.getvalue()), threshold))
     finally:
         pdf.close()
     return out

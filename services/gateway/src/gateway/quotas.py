@@ -1,22 +1,35 @@
-"""Hierarchical quotas and noisy-neighbor control (blueprint 13.7, G9.4).
+"""Hierarchical quotas and noisy-neighbor control (R-64.1, R-64.3, blueprint 13.7, G9.4; closes the Gateway part of
+DEV-27).
 
-A request is admitted only if it fits the tenant, workspace and organization limits (all three, in that order),
-counted in Valkey across replicas (RateLimiter). Limits come from the `quotas` table with defaults; at 80 percent of
-a daily limit an alert is raised once per day. A per-organization circuit breaker opens after repeated provider
-failures and closes after a cool-down, so one organization's failing provider cannot exhaust shared workers.
+A question is admitted only if the tenant, its workspace and its organization all have room in their per-minute
+windows. The check and the count are one atomic Valkey script across replicas (`ValkeyLimits.admit`), so the admitted
+count at each level never exceeds that level's limit, and a refused question is counted at no level.
+
+Limits come from the `quotas` table (`queries_per_minute`, cached for `ttl` seconds) with defaults: the tenant default
+is `QUERIES_PER_MINUTE`. The organization is the ceiling: a workspace's effective limit is at most its
+organization's, and a tenant's at most its workspace's (R-64.1). Uploads are limited per user. Answer generation is
+capped per workspace by a lease semaphore in Valkey (R-64.3).
+
+Fail closed: when Valkey cannot answer, `LimiterUnavailable` propagates and the Gateway answers 503.
+`CircuitBreaker` (per-organization, in-process) is unchanged; the provider budget breaker belongs to generation.
 """
 
 from __future__ import annotations
 
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
 
-from gateway.trust import RateLimiter
+from gateway.limits import ValkeyLimits
 
+LEVELS = ("tenant", "workspace", "organization")
 DEFAULTS = {"tenant": 20, "workspace": 200, "organization": 1000}  # queries per minute
+UPLOADS_PER_MINUTE = 60  # per user, as the MVP in-process limit
+GENERATION_CONCURRENCY = 8  # answers generated at once per workspace (assumed; no design value)
+GENERATION_LEASE_S = 300.0  # a lease outlives the longest answer; a crashed replica's lease expires
 
 
 @dataclass
@@ -25,17 +38,35 @@ class QuotaDecision:
     scope: str | None = None
 
 
+class QuotaExceeded(Exception):
+    """A refusal at `scope`; the Gateway answers 429."""
+
+    def __init__(self, scope: str) -> None:
+        super().__init__(scope)
+        self.scope = scope
+
+
 class Quotas:
-    def __init__(
-        self, limiter: RateLimiter, conn_factory: Callable[[], Any], ttl: float = 60.0
+    def __init__(  # noqa: PLR0913 - every knob is a documented default
+        self,
+        limits: ValkeyLimits,
+        conn_factory: Callable[[], Any],
+        *,
+        tenant_default: int = DEFAULTS["tenant"],
+        ttl: float = 60.0,
+        generation_cap: int = GENERATION_CONCURRENCY,
+        lease_s: float = GENERATION_LEASE_S,
     ) -> None:
-        self._limiter = limiter
+        self._limits = limits
         self._conn = conn_factory
+        self._defaults = {**DEFAULTS, "tenant": tenant_default}
         self._ttl = ttl
+        self._generation_cap = generation_cap
+        self._lease_s = lease_s
         self._cache: dict[tuple[str, str], tuple[float, int]] = {}
         self._lock = threading.Lock()
 
-    def _limit(self, scope: str, scope_id: str) -> int:
+    def _configured(self, scope: str, scope_id: str) -> int:
         key = (scope, scope_id)
         with self._lock:
             hit = self._cache.get(key)
@@ -47,21 +78,62 @@ class Quotas:
                 [scope, scope_id],
             ).fetchone()
         value = (
-            int(row["queries_per_minute"]) if row and row["queries_per_minute"] else DEFAULTS[scope]
+            int(row["queries_per_minute"])
+            if row and row["queries_per_minute"] is not None
+            else self._defaults[scope]
         )
         with self._lock:
             self._cache[key] = (time.monotonic() + self._ttl, value)
         return value
 
-    def admit_query(self, *, org_id: str, workspace_id: str, user_id: str) -> QuotaDecision:
-        for scope, scope_id in (
-            ("tenant", user_id),
-            ("workspace", workspace_id),
-            ("organization", org_id),
-        ):
-            if not self._limiter.allow(f"q:{scope}:{scope_id}", self._limit(scope, scope_id)):
-                return QuotaDecision(False, scope)
-        return QuotaDecision(True)
+    def effective_limits(self, *, org_id: str, workspace_id: str, user_id: str) -> dict[str, int]:
+        """Per-minute limits with the organization as the ceiling (R-64.1)."""
+        org = self._configured("organization", org_id)
+        workspace = min(self._configured("workspace", workspace_id), org)
+        tenant = min(self._configured("tenant", user_id), workspace)
+        return {"tenant": tenant, "workspace": workspace, "organization": org}
+
+    def admit_query(
+        self, *, org_id: str, workspace_id: str, user_id: str, now_ms: int | None = None
+    ) -> QuotaDecision:
+        limits = self.effective_limits(org_id=org_id, workspace_id=workspace_id, user_id=user_id)
+        ids = {"tenant": user_id, "workspace": workspace_id, "organization": org_id}
+        levels = [(f"q:{scope[0]}:{ids[scope]}", limits[scope]) for scope in LEVELS]
+        full = self._limits.admit(levels, 60.0, now_ms=now_ms)
+        return QuotaDecision(True) if full is None else QuotaDecision(False, LEVELS[full])
+
+    def admit_upload(self, user_id: str, *, now_ms: int | None = None) -> bool:
+        return self._limits.admit([(f"up:u:{user_id}", UPLOADS_PER_MINUTE)], now_ms=now_ms) is None
+
+    def _acquire(self, workspace_id: str) -> str:
+        token = self._limits.acquire(f"gen:w:{workspace_id}", self._generation_cap, self._lease_s)
+        if token is None:
+            raise QuotaExceeded("workspace_generation")
+        return token
+
+    @contextmanager
+    def generation_slot(self, workspace_id: str) -> Iterator[None]:
+        """Hold one of the workspace's generation leases while the block runs; `QuotaExceeded` when none is free."""
+        token = self._acquire(workspace_id)
+        try:
+            yield
+        finally:
+            self._limits.release(f"gen:w:{workspace_id}", token)
+
+    def hold_generation(
+        self, workspace_id: str, make_events: Callable[[], Iterator[bytes]]
+    ) -> Iterator[bytes]:
+        """Take a lease now (so a full workspace is refused before the response starts) and return the events,
+        releasing the lease when the stream ends or is closed."""
+        token = self._acquire(workspace_id)
+
+        def events() -> Iterator[bytes]:
+            try:
+                yield from make_events()
+            finally:
+                self._limits.release(f"gen:w:{workspace_id}", token)
+
+        return events()
 
 
 class CircuitBreaker:

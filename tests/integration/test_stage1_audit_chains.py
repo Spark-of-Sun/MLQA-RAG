@@ -18,9 +18,10 @@ import os
 import threading
 import time
 from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import date
-from typing import Any, LiteralString
+from datetime import date, datetime, timedelta
+from typing import Any, LiteralString, cast
 from uuid import UUID, uuid4
 
 import httpx
@@ -30,11 +31,13 @@ from psycopg.rows import dict_row
 
 import lmqa_audit
 from audit.anchor import PayloadReader
+from audit.service import AuditService
 from lmqa_audit.sealed import current_month
 from lmqa_db import connect_role
 from lmqa_db.migrate import drop_database, migrate
 from lmqa_keys import KeyRing, OpenBaoProvider
 from lmqa_models.infra import InfraConfigError
+from lmqa_models.principal import Membership, Principal
 from lmqa_models.settings import load_settings
 from lmqa_security.sealing import unseal
 
@@ -354,3 +357,39 @@ def test_concurrent_appends_do_not_fork(database: str) -> None:
                 "delete from organizations where id = %s",
             ):
                 conn.execute(sql, [org])
+
+
+class _OneConnection:
+    """`Database.as_service` stand-in: every service scope is the test's own (rolled-back) connection."""
+
+    def __init__(self, conn: psycopg.Connection[Any]) -> None:
+        self._conn = conn
+
+    @contextmanager
+    def as_service(self, name: str, claims: Any) -> Iterator[psycopg.Connection[Any]]:
+        del name, claims
+        yield self._conn
+
+
+def test_audit_list_numbers_events_by_chain_seq_and_sends_utc_offsets(world: World) -> None:
+    """The audit list returns each event's position in its own chain (`seq`) and ISO 8601 timestamps with an
+    explicit UTC offset; `id` stays the global key."""
+    for w in [world.ws, None, world.ws, world.other_ws, world.ws, None]:
+        world.append(w)
+    svc = AuditService(cast("Any", _OneConnection(world.conn)), keys=cast("Any", object()))
+
+    def viewer(role: str, workspace: UUID | None) -> Principal:
+        ws = str(workspace) if workspace else None
+        m = Membership(
+            "m-1", role, "active", str(world.org), "Org", "legal", "active", ws, "WS", "active"
+        )
+        return Principal(str(uuid4()), "auth0|x", None, None, m)
+
+    org_view = svc.events(viewer("super_admin", None))
+    ws_view = svc.events(viewer("admin", world.ws))
+    assert [e["seq"] for e in org_view] == [2, 1]
+    assert [e["seq"] for e in ws_view] == [3, 2, 1]
+    assert len({e["id"] for e in org_view + ws_view}) == 5
+    for e in org_view + ws_view:
+        at = datetime.fromisoformat(e["created_at"])
+        assert at.utcoffset() == timedelta(0), e["created_at"]

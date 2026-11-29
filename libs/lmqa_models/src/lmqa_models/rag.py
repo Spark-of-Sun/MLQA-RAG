@@ -14,7 +14,8 @@ class RerankError(RuntimeError):
 
 @dataclass(frozen=True)
 class Source:
-    """A retrieved chunk. `alias` (S1, S2, ...) is request-local; the model never sees chunk IDs."""
+    """A retrieved chunk. `alias` (chunk_1, chunk_2, ...; `citations`) is request-local;
+    the model never sees chunk IDs."""
 
     chunk_id: str
     document_id: str
@@ -27,6 +28,9 @@ class Source:
     token_count: int
     score: float
     alias: str = ""
+    # False when the document has no pages (TXT, Markdown, HTML, XML, DOCX: `documents.page_count` is null). V8 then
+    # needs no page; a chunk of a paginated document (PDF) without a page still fails it.
+    paginated: bool = True
 
     def pages(self) -> str:
         if self.page_start is None:

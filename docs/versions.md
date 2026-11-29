@@ -57,9 +57,11 @@ encryption uses its `AESGCM`. No primitive is implemented in this repository.
 | `@types/react` | `19.3.0` |
 | `@types/react-dom` | `19.3.0` |
 | `eslint` | `9.39.5` |
+| `eventsource-parser` | `4.1.3` |
 | `iovalkey` | `0.3.3` |
 | `lucide-react` | `1.77.0` |
 | `next` | `16.4.6` |
+| `openapi-fetch` | `0.17.0` |
 | `openapi-typescript` | `7.13.0` |
 | `react` | `19.3.1` |
 | `react-dom` | `19.3.1` |
@@ -80,7 +82,9 @@ encryption uses its `AESGCM`. No primitive is implemented in this repository.
 | `attrs` | `26.1.0` |
 | `boolean-py` | `5.0` |
 | `boto3` | `1.44.9` |
+| `boto3-stubs` | `1.44.13` |
 | `botocore` | `1.44.9` |
+| `botocore-stubs` | `1.43.126` |
 | `cachecontrol` | `0.15.0` |
 | `certifi` | `2026.11.20` |
 | `cffi` | `2.1.1` |
@@ -137,6 +141,8 @@ encryption uses its `AESGCM`. No primitive is implemented in this repository.
 | `mmh3` | `5.3.1` |
 | `msgpack` | `1.2.4` |
 | `mutmut` | `3.8.1` |
+| `mypy-boto3-kms` | `1.44.4` |
+| `mypy-boto3-s3` | `1.44.6` |
 | `nodeenv` | `1.12.0` |
 | `numpy` | `2.5.5` |
 | `onnxruntime` | `1.32.0` |
@@ -203,6 +209,7 @@ encryption uses its `AESGCM`. No primitive is implemented in this repository.
 | `tomli` | `2.5.0` |
 | `tomli-w` | `1.2.0` |
 | `tqdm` | `4.70.1` |
+| `types-s3transfer` | `0.19.3` |
 | `typing-extensions` | `4.16.0` |
 | `typing-inspection` | `0.4.5` |
 | `tzdata` | `2026.6` |
