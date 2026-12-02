@@ -30,7 +30,7 @@ warnings.filterwarnings("ignore")
 import demo  # noqa: E402  (tools/demo.py: constants, check helpers)
 from real_identity import load  # noqa: E402
 
-from gateway.app import create_app  # noqa: E402
+from gateway_inprocess.app import create_app  # noqa: E402
 from lmqa_db import connect_role as connect  # noqa: E402
 from lmqa_models.envfile import ROOT, merged_env  # noqa: E402
 from lmqa_models.settings import load_settings  # noqa: E402

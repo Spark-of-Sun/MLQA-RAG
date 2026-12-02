@@ -1,4 +1,4 @@
-"""V6 by LLM entailment while `pinned_nli_validator` is off (gateway.entailment, generation.entailment).
+"""V6 by LLM entailment while `pinned_nli_validator` is off (gateway_inprocess.entailment, generation.entailment).
 
 The LLM is a fake client: no network call, and the local NLI model is never loaded.
 """
@@ -14,8 +14,8 @@ from typing import Any
 import pytest
 
 from citation_validator.validator import judge_sentence
-from gateway import entailment
-from gateway.entailment import LLMEntailmentJudge, v6_judge
+from gateway_inprocess import entailment
+from gateway_inprocess.entailment import LLMEntailmentJudge, v6_judge
 from generation import LLMError
 from generation.entailment import MAX_OUTPUT_TOKENS, LLMEntailment, entailment_settings
 from generation.llm_client import Completion

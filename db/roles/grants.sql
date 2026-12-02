@@ -27,6 +27,7 @@ grant select, insert on document_shares to lmqa_app;
 grant select on chunks to lmqa_app;
 grant select, insert on queries, retrieval_records to lmqa_app;
 grant select, insert, update (title_ct, updated_at), delete on conversations to lmqa_app;
+do $$ begin if to_regclass('public.exports') is not null then grant select, insert, update (state, object_key, size_bytes, sha256, error_code, completed_at) on exports to lmqa_app; end if; end $$;  -- task 23.6, migration 0034
 -- Field encryption (lmqa_keys.FieldCipher): keys are read under RLS; a document key is created with its document,
 -- a daily cache key on first use.
 grant select on org_keys, workspace_keys to lmqa_app;
@@ -113,6 +114,9 @@ begin
         grant update (status, decided_at, approver_id, state_reason, principal_version, scope_version, scope_hash,
                       owner_linked, co_owner) on memberships to svc_identity;
         grant select on workspace_usage, principal_v to svc_identity;
+        if to_regclass('public.membership_transitions') is not null then  -- task 23.4, migration 0032
+            grant select on membership_transitions to svc_identity;
+        end if;
         grant execute on function app_compute_scope_hash(uuid), app_bump_scope(uuid) to svc_identity;
     end if;
     if exists (select 1 from pg_roles where rolname = 'svc_ingestion') then
@@ -177,6 +181,32 @@ begin
     if exists (select 1 from pg_roles where rolname = 'ops_metadata_ro') then
         grant usage on schema ops to ops_metadata_ro;
         grant select on ops.operator_access_grants, workspace_usage to ops_metadata_ro;
+    end if;
+end
+$$;
+
+-- ---------------------------------------------------------------------------------------------------------------
+-- Alerts (db/policies/40_alerts.sql, R-63, task 19.8). alert_writer (NOLOGIN, owner of alert_raise) holds INSERT on
+-- alerts and nothing else; the login roles call alert_raise, which allows each role only its own rules. The audit
+-- worker evaluates app_alert_signals and delivers: it reads alerts and may set only state and delivered_at.
+-- ---------------------------------------------------------------------------------------------------------------
+do $$
+declare
+    r text;
+begin
+    if exists (select 1 from pg_roles where rolname = 'alert_writer') then
+        revoke all on all tables in schema public from alert_writer;
+        grant insert on alerts to alert_writer;
+    end if;
+    foreach r in array array['lmqa_app', 'svc_gateway', 'svc_identity', 'svc_ingestion', 'svc_retrieval',
+                             'svc_audit_reader'] loop
+        if exists (select 1 from pg_roles where rolname = r) then
+            execute format('grant execute on function alert_raise(text, uuid, uuid, text) to %I', r);
+        end if;
+    end loop;
+    if exists (select 1 from pg_roles where rolname = 'svc_audit_reader') then
+        grant select, update (state, delivered_at) on alerts to svc_audit_reader;
+        grant execute on function app_alert_signals(jsonb) to svc_audit_reader;
     end if;
 end
 $$;

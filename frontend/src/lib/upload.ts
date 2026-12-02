@@ -1,6 +1,16 @@
 "use client";
 
-import { api } from "@/lib/api-client";
+import { ApiError, api, type ErrorInfo } from "@/lib/api-client";
+
+/** The storage URL without its query, which holds the signature. */
+function storagePath(url: string): string {
+  try {
+    const parsed = new URL(url, window.location.href);
+    return `${parsed.origin}${parsed.pathname}`;
+  } catch {
+    return "storage";
+  }
+}
 
 export interface UploadFields {
   visibility: "workspace" | "private";
@@ -43,15 +53,25 @@ export async function uploadDocument(file: File, fields: UploadFields, presigned
     Object.entries(started.upload.headers).filter(([name]) => name.toLowerCase() !== "content-length"),
   );
   let sent = false;
+  const info: ErrorInfo = { status: 0, endpoint: `${started.upload.method} ${storagePath(started.upload.url)}` };
   try {
     const response = await fetch(started.upload.url, { method: started.upload.method, headers, body: file });
     sent = response.ok;
-  } catch {
+    if (!sent) {
+      // S3 errors are XML: <Code>…</Code><Message>…</Message>; the URL's query (the signature) is never shown.
+      const body = await response.text().catch(() => "");
+      info.status = response.status;
+      info.code = /<Code>([^<]*)<\/Code>/.exec(body)?.[1];
+      info.detail = /<Message>([^<]*)<\/Message>/.exec(body)?.[1];
+      info.requestId = response.headers.get("x-amz-request-id") ?? undefined;
+    }
+  } catch (e) {
     sent = false;
+    info.detail = e instanceof Error ? e.message : undefined;
   }
   if (!sent) {
     await api.del(`documents/${started.document.id}`).catch(() => undefined);
-    throw new Error("The file could not be sent to storage. Please try again.");
+    throw new ApiError(info.status ?? 0, "The file could not be sent to storage. Please try again.", info);
   }
   await api.post(`documents/${started.document.id}/complete`);
 }

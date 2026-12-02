@@ -56,9 +56,13 @@ class Quotas:
         ttl: float = 60.0,
         generation_cap: int = GENERATION_CONCURRENCY,
         lease_s: float = GENERATION_LEASE_S,
+        lookup: Callable[[str, str, str], int | None] | None = None,
     ) -> None:
         self._limits = limits
         self._conn = conn_factory
+        # SERVICE_TRANSPORT=http: `lookup(scope, scope_id, user_id)` reads the configured limit through identity,
+        # because the edge gateway has no pool on `quotas` (gateway.transport).
+        self._lookup = lookup
         self._defaults = {**DEFAULTS, "tenant": tenant_default}
         self._ttl = ttl
         self._generation_cap = generation_cap
@@ -66,31 +70,53 @@ class Quotas:
         self._cache: dict[tuple[str, str], tuple[float, int]] = {}
         self._lock = threading.Lock()
 
-    def _configured(self, scope: str, scope_id: str) -> int:
+    def _read(self, scope: str, scope_id: str, user_id: str) -> int | None:
+        if self._lookup is not None:
+            return self._lookup(scope, scope_id, user_id)
+        if scope == "tenant_default":
+            # The per-tenant limit the Super Admin set on the workspace row (task 23.6, migration 0034).
+            column = "tenant_queries_per_minute"
+            scope = "workspace"
+        else:
+            column = "queries_per_minute"
+        with self._conn() as conn:
+            row = conn.execute(
+                f"select {column} as queries_per_minute from quotas where scope = %s and scope_id = %s",  # noqa: S608 - one of two constant columns
+                [scope, scope_id],
+            ).fetchone()
+        return (
+            int(row["queries_per_minute"])
+            if row and row["queries_per_minute"] is not None
+            else None
+        )
+
+    def _configured(
+        self, scope: str, scope_id: str, user_id: str = "", fallback_id: str = ""
+    ) -> int:
         key = (scope, scope_id)
         with self._lock:
             hit = self._cache.get(key)
             if hit and hit[0] > time.monotonic():
                 return hit[1]
-        with self._conn() as conn:
-            row = conn.execute(
-                "select queries_per_minute from quotas where scope = %s and scope_id = %s",
-                [scope, scope_id],
-            ).fetchone()
-        value = (
-            int(row["queries_per_minute"])
-            if row and row["queries_per_minute"] is not None
-            else self._defaults[scope]
-        )
+        configured = self._read(scope, scope_id, user_id or scope_id)
+        if configured is None and scope == "tenant" and fallback_id and self._lookup is None:
+            try:
+                configured = self._read("tenant_default", fallback_id, user_id or scope_id)
+            except (
+                Exception
+            ):  # the column arrives with migration 0034; until then the default applies
+                configured = None
+        value = configured if configured is not None else self._defaults[scope]
         with self._lock:
             self._cache[key] = (time.monotonic() + self._ttl, value)
         return value
 
     def effective_limits(self, *, org_id: str, workspace_id: str, user_id: str) -> dict[str, int]:
-        """Per-minute limits with the organization as the ceiling (R-64.1)."""
-        org = self._configured("organization", org_id)
-        workspace = min(self._configured("workspace", workspace_id), org)
-        tenant = min(self._configured("tenant", user_id), workspace)
+        """Per-minute limits with the organization as the ceiling (R-64.1). A tenant without its own row gets the
+        per-tenant limit of its workspace row (in process; task 23.6), else the default."""
+        org = self._configured("organization", org_id, user_id)
+        workspace = min(self._configured("workspace", workspace_id, user_id), org)
+        tenant = min(self._configured("tenant", user_id, user_id, workspace_id), workspace)
         return {"tenant": tenant, "workspace": workspace, "organization": org}
 
     def admit_query(

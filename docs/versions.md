@@ -52,10 +52,13 @@ encryption uses its `AESGCM`. No primitive is implemented in this repository.
 | --- | --- |
 | `@auth0/nextjs-auth0` | `4.33.0` |
 | `@next/eslint-plugin-next` | `16.4.6` |
+| `@radix-ui/react-slot` | `1.5.0` |
 | `@tailwindcss/postcss` | `4.3.5` |
 | `@types/node` | `24.19.2` |
 | `@types/react` | `19.3.0` |
 | `@types/react-dom` | `19.3.0` |
+| `class-variance-authority` | `0.7.1` |
+| `clsx` | `2.1.1` |
 | `eslint` | `9.39.5` |
 | `eventsource-parser` | `4.1.3` |
 | `iovalkey` | `0.3.3` |
@@ -65,6 +68,7 @@ encryption uses its `AESGCM`. No primitive is implemented in this repository.
 | `openapi-typescript` | `7.13.0` |
 | `react` | `19.3.1` |
 | `react-dom` | `19.3.1` |
+| `tailwind-merge` | `3.7.3` |
 | `tailwindcss` | `4.3.5` |
 | `typescript` | `6.0.3` |
 | `typescript-eslint` | `8.73.0` |

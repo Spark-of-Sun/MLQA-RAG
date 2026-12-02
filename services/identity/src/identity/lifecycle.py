@@ -66,6 +66,14 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "Owner recovery was requested",
         "An owner recovery was requested for {org}. You can veto it within 72 hours.",
     ),
+    "successor_outgoing": (
+        "Your workspace was handed to a successor",
+        "A successor admin now manages the workspace you administered. Your access to it has ended.",
+    ),
+    "owner_recovered": (
+        "The organization owner was recovered",
+        "A new owner identity now governs {org}. The new owner must enroll two passkeys.",
+    ),
 }
 
 
@@ -208,21 +216,37 @@ class Revoker:
 
 
 def successor_transfer_effect(conn: Any, request: dict[str, Any]) -> None:
-    """Re-parent a frozen workspace to the pending successor (7.8): new admin active, old admin removed, private
-    reading reset to off, tenants that were cascade-suspended restored, notices sent."""
+    """Re-parent a frozen workspace to the pending successor (7.8, R-18.4, R-18.5): new admin active, old admin
+    removed, private reading reset to off, every active break-glass session revoked, walls untouched, tenants that
+    were cascade-suspended restored, every member's scope version bumped, notices to tenants and the outgoing admin,
+    and an audit event in the workspace chain. Raises (the request fails, nothing changes) unless the workspace is
+    still frozen and has exactly one pending successor."""
     ws = request["target_id"]
-    succ = conn.execute(
-        "select id, user_id from memberships where workspace_id = %s and role = 'admin'"
-        " and status = 'pending_approval' order by created_at desc limit 1",
-        [ws],
+    frozen = conn.execute(
+        "select id from workspaces where id = %s and org_id = %s and status = 'frozen' for update",
+        [ws, request["org_id"]],
     ).fetchone()
-    if not succ:
-        raise RuntimeError("no pending successor for the workspace")
-    conn.execute(
+    if not frozen:
+        raise RuntimeError("the workspace is not frozen")
+    pending = conn.execute(
+        "select id, user_id from memberships where workspace_id = %s and role = 'admin'"
+        " and status = 'pending_approval' order by created_at desc",
+        [ws],
+    ).fetchall()
+    if len(pending) != 1:
+        raise RuntimeError("the workspace needs exactly one pending successor")
+    succ = pending[0]
+    outgoing = conn.execute(
         "update memberships set status = 'removed', state_reason = 'removed' where workspace_id = %s"
-        " and role = 'admin' and status in ('active', 'suspended') and id <> %s",
+        " and role = 'admin' and status in ('active', 'suspended') and id <> %s returning user_id",
         [ws, succ["id"]],
-    )
+    ).fetchall()
+    # Break-glass sessions belong to the outgoing admin's trust; the trigger bumps each holder's scope.
+    revoked = conn.execute(
+        "update break_glass_sessions set state = 'revoked', revoked_at = now()"
+        " where workspace_id = %s and state = 'active'",
+        [ws],
+    ).rowcount
     conn.execute(
         "update memberships set status = 'active', state_reason = 'successor_effective' where id = %s"
         " and status = 'pending_approval'",
@@ -238,12 +262,22 @@ def successor_transfer_effect(conn: Any, request: dict[str, Any]) -> None:
         " and role = 'tenant' and status = 'suspended' and state_reason = 'workspace_frozen'",
         [ws],
     )
+    for row in conn.execute(
+        "select user_id from memberships where workspace_id = %s and status = 'active'", [ws]
+    ).fetchall():
+        conn.execute("select app_bump_scope(%s)", [row["user_id"]])
     conn.execute(
         "insert into notifications (org_id, to_user_id, kind, template_vars)"
         " select %s, m.user_id, 'successor_effective', '{}'::jsonb from memberships m"
         " where m.workspace_id = %s and m.status = 'active'",
         [request["org_id"], ws],
     )
+    for row in outgoing:
+        conn.execute(
+            "insert into notifications (org_id, to_user_id, kind, template_vars)"
+            " values (%s, %s, 'successor_outgoing', '{}'::jsonb)",
+            [request["org_id"], row["user_id"]],
+        )
     lmqa_audit.append(
         conn,
         org_id=request["org_id"],
@@ -251,8 +285,93 @@ def successor_transfer_effect(conn: Any, request: dict[str, Any]) -> None:
         action="workspace.successor_effective",
         target_type="workspace",
         target_id=ws,
-        payload={"request": str(request["id"])},
+        payload={
+            "request": str(request["id"]),
+            "outgoing_admins": len(outgoing),
+            "break_glass_revoked": revoked,
+        },
     )
+
+
+def owner_recovery_effect_factory(
+    auth0: Auth0Management | None,
+) -> Callable[[Any, dict[str, Any]], None]:
+    """The `owner_recovery` effect (R-69.3, §14.6): after three operators approved and the 72-hour veto window
+    passed, attach the new Super Admin identity (the request's target user), require it to enroll two passkeys,
+    and remove the old owner's membership, which bumps its principal version and cuts its sessions (8.6). A
+    co-owner keeps their membership. Auth0 is mirrored best effort; PostgreSQL alone already decides access, and a
+    failed mirror raises an alert for the operators instead of failing the recovery."""
+
+    def effect(conn: Any, request: dict[str, Any]) -> None:
+        org_id, new_user = request["org_id"], request["target_id"]
+        org = conn.execute(
+            "select id, auth0_org_id from organizations where id = %s for update", [org_id]
+        ).fetchone()
+        if not org:
+            raise RuntimeError("the organization is gone")
+        user = conn.execute("select id, auth0_sub from users where id = %s", [new_user]).fetchone()
+        if not user:
+            raise RuntimeError("the new owner identity does not exist")
+        if conn.execute(
+            "select 1 from memberships where user_id = %s"
+            " and status in ('pending_approval', 'active', 'suspended')",
+            [new_user],
+        ).fetchone():
+            raise RuntimeError("the new owner identity already has a membership")
+        old = conn.execute(
+            "update memberships set status = 'removed', state_reason = 'owner_replaced'"
+            " where org_id = %s and role = 'super_admin' and not co_owner"
+            " and status in ('active', 'suspended') returning user_id",
+            [org_id],
+        ).fetchall()
+        conn.execute(
+            "insert into memberships (user_id, org_id, role, status, state_reason, decided_at,"
+            " passkeys_required) values (%s, %s, 'super_admin', 'active', 'owner_recovered', now(), 2)",
+            [new_user, org_id],
+        )
+        conn.execute(
+            "insert into notifications (org_id, to_user_id, kind, template_vars)"
+            " select %s, m.user_id, 'owner_recovered', '{}'::jsonb from memberships m"
+            " where m.org_id = %s and m.status = 'active' and (m.role = 'admin' or m.co_owner"
+            " or m.user_id = %s)",
+            [org_id, org_id, new_user],
+        )
+        lmqa_audit.append(
+            conn,
+            org_id=org_id,
+            action="organization.owner_recovered",
+            target_type="user",
+            target_id=new_user,
+            payload={
+                "request": str(request["id"]),
+                "old_owners": len(old),
+                "passkeys_required": 2,
+            },
+        )
+        if not auth0 or not org["auth0_org_id"]:
+            return
+        subs = [
+            str(r["auth0_sub"])
+            for r in conn.execute(
+                "select auth0_sub from users where id = any(%s::uuid[])",
+                [[str(r["user_id"]) for r in old]],
+            ).fetchall()
+        ]
+        try:
+            for sub in subs:
+                auth0.remove_member(org["auth0_org_id"], sub)
+                auth0.revoke_user_sessions(sub)
+            auth0.add_member(org["auth0_org_id"], user["auth0_sub"])
+            auth0.assign_role(org["auth0_org_id"], user["auth0_sub"], "super_admin")
+        except Auth0Error:
+            conn.execute(
+                "insert into alerts (org_id, rule, severity, summary, dedup_key)"
+                " values (%s, 'auth0_recovery_mirror', 'page',"
+                " 'Owner recovery could not be mirrored to Auth0', %s) on conflict do nothing",
+                [org_id, f"auth0_recovery_mirror:{request['id']}"],
+            )
+
+    return effect
 
 
 def co_owner_set_effect(conn: Any, request: dict[str, Any]) -> None:

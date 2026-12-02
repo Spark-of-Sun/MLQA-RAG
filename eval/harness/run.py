@@ -40,7 +40,7 @@ import demo  # noqa: E402  (tools/demo.py: colours)
 from fastapi.testclient import TestClient  # noqa: E402
 from real_identity import Identity, load  # noqa: E402  (real Auth0 accounts, R-27)
 
-from gateway.app import create_app  # noqa: E402
+from gateway_inprocess.app import create_app  # noqa: E402
 from lmqa_db import Claims  # noqa: E402
 from lmqa_db.migrate import drop_database, migrate  # noqa: E402
 from lmqa_keys import Field  # noqa: E402
@@ -231,7 +231,7 @@ def answer_eval(
         "verified": 0,
     }
     for c in cases:
-        r = admin.post("/queries", {"question": c["question"]})
+        r = admin.post("/query", {"question": c["question"]})
         if r.status_code != 200:
             print(f"   {R}{c['id']}: HTTP {r.status_code} {r.text[:160]}{X}")
             continue

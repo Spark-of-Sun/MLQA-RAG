@@ -7,12 +7,12 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { AnswerView } from "@/components/chat/answer-view";
 import { CitationPanel } from "@/components/chat/citation-panel";
-import { Alert, Spinner } from "@/components/ui";
+import { Alert, ErrorAlert, Spinner } from "@/components/ui";
 import { LocalTime } from "@/components/local-time";
-import { ApiError, api, errorMessage, notifyChatsChanged } from "@/lib/api-client";
+import { ApiError, api, failure, notifyChatsChanged, type Failure } from "@/lib/api-client";
 import type { Answer, ChatDetail, ChatSummary, Citation } from "@/lib/types";
 
-type Turn = { key: string; question: string; answer?: Answer; error?: string };
+type Turn = { key: string; question: string; answer?: Answer; error?: Failure };
 
 // Threads already on screen, so switching chats (or the move from /chat to /chat/<id>) shows them at once.
 const threadCache = new Map<string, { title: string; turns: Turn[] }>();
@@ -57,6 +57,7 @@ export function Chat({
   const [busy, setBusy] = useState(false);
   const [elapsed, setElapsed] = useState(0);
   const [selected, setSelected] = useState<Citation | null>(null);
+  const [selectedRequest, setSelectedRequest] = useState<string | undefined>(undefined);
   const [docCount, setDocCount] = useState<number | null>(null);
   const [lastChat, setLastChat] = useState<ChatSummary | null>(null);
   const bottom = useRef<HTMLDivElement>(null);
@@ -74,7 +75,7 @@ export function Chat({
       setTitle(chat.title);
     } catch (e) {
       if (e instanceof ApiError && e.status === 404) setMissing(true);
-      else setTurns((t) => (t.length ? t : [{ key: "load-error", question: "", error: errorMessage(e) }]));
+      else setTurns((t) => (t.length ? t : [{ key: "load-error", question: "", error: failure(e) }]));
     } finally {
       setLoading(false);
     }
@@ -119,7 +120,7 @@ export function Chat({
     setSelected(null);
     try {
       const body = chats && conversationId ? { question: q, conversation_id: conversationId } : { question: q };
-      const answer = await api.post<Answer>("queries", body);
+      const answer = await api.post<Answer>("query", body);
       const id = answer.conversation_id;
       const next = turnsRef.current.map((turn) => (turn.key === key ? { ...turn, answer } : turn));
       setTurns(next);
@@ -132,7 +133,7 @@ export function Chat({
         setTitle(answer.conversation_title);
       }
     } catch (e) {
-      setTurns((t) => t.map((turn) => (turn.key === key ? { ...turn, error: errorMessage(e) } : turn)));
+      setTurns((t) => t.map((turn) => (turn.key === key ? { ...turn, error: failure(e) } : turn)));
     } finally {
       setBusy(false);
     }
@@ -231,8 +232,8 @@ export function Chat({
                         )}
                       </div>
                     )}
-                    {turn.answer && <AnswerView answer={turn.answer} selected={selected} onSelect={(c) => { setSelected(c); }} />}
-                    {turn.error && <Alert>{turn.error}</Alert>}
+                    {turn.answer && <AnswerView answer={turn.answer} selected={selected} onSelect={(c) => { setSelected(c); setSelectedRequest(turn.answer?.id); }} />}
+                    <ErrorAlert error={turn.error} />
                     {!turn.answer && !turn.error && <Working elapsed={elapsed} />}
                   </div>
                 );
@@ -285,7 +286,7 @@ export function Chat({
         </form>
       </div>
 
-      {selected && <CitationPanel citation={selected} onClose={() => { setSelected(null); }} />}
+      {selected && <CitationPanel citation={selected} requestId={selectedRequest} onClose={() => { setSelected(null); }} />}
     </div>
   );
 }

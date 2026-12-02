@@ -14,7 +14,7 @@ Checks V1 to V8 only (DEV-06 closed); no generative LLM is called (R-47.10, DEV-
   V6 entailment         the pinned NLI cross-encoder supports the sentence from the cited chunks' windows
                         (`citation_validator.nli`); fails closed when the model is not provisioned. While feature
                         `pinned_nli_validator` is off the gateway injects an LLM judge with the same interface
-                        that can only remove (`gateway.entailment`); this module still calls no LLM itself
+                        that can only remove (`gateway_inprocess.entailment`); this module still calls no LLM itself
   V8 resolution         each tag resolves to document title, page range, section (when the document has one) and a
                         highlighted span (the cited chunk's best V6 window)
 

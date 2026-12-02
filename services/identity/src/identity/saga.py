@@ -36,6 +36,7 @@ import psycopg
 
 import lmqa_audit
 from identity.auth0_mgmt import Auth0Error, Auth0Management
+from lmqa_keys.keyguard import compensate_unactivated
 from lmqa_keys.keyring import KeyRing
 from lmqa_keys.providers import KeyProvider, KeyProviderError
 
@@ -203,9 +204,10 @@ class OrganizationSaga:
             saga["kms_key_ref"],
         ):  # audit_key (3) is wrapped by kms_key (2)
             if ref:
-                # already pending deletion: the inventory diff still shows it scheduled
-                with contextlib.suppress(KeyProviderError):
-                    self._provider.schedule_deletion(ref, window_days=KEY_DELETION_WINDOW_DAYS)
+                # already pending deletion: the inventory diff still shows it scheduled. KeyGuard refuses unless
+                # the organization never became active.
+                with contextlib.suppress(KeyProviderError), self._conn() as conn:
+                    compensate_unactivated(conn, self._provider, org_id, [ref])
         if org_id:  # org_row (1) stays `pending`
             with self._conn() as conn:
                 conn.execute(

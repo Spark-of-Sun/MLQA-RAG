@@ -4,9 +4,9 @@ import { Save } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useEffect, useState, type FormEvent } from "react";
 
-import { Alert, Button, Card, PageHeader, Spinner } from "@/components/ui";
+import { Alert, Button, Card, ErrorAlert, PageHeader, Spinner } from "@/components/ui";
 import { LocalTime } from "@/components/local-time";
-import { api, errorMessage } from "@/lib/api-client";
+import { api, failure, type Failure } from "@/lib/api-client";
 import { ROLE_LABEL } from "@/lib/format";
 import type { Profile, Role } from "@/lib/types";
 
@@ -30,7 +30,7 @@ export function ProfileForm({ role }: { role: Role }) {
   const [profile, setProfile] = useState<Profile | null>(null);
   const [form, setForm] = useState<Record<Key, string>>({ name: "", job_title: "", department: "", phone: "" });
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | Failure | null>(null);
   const [saved, setSaved] = useState(false);
 
   function fill(p: Profile) {
@@ -42,7 +42,7 @@ export function ProfileForm({ role }: { role: Role }) {
     api
       .get<Profile>("profile")
       .then(fill)
-      .catch((e) => { setError(errorMessage(e)); });
+      .catch((e) => { setError(failure(e)); });
   }, []);
 
   const dirty = profile !== null && FIELDS.some(({ key }) => (profile[key] ?? "") !== form[key].trim());
@@ -61,7 +61,7 @@ export function ProfileForm({ role }: { role: Role }) {
       setSaved(true);
       router.refresh(); // the sidebar shows the name
     } catch (err) {
-      setError(errorMessage(err));
+      setError(failure(err));
     } finally {
       setBusy(false);
     }
@@ -72,7 +72,7 @@ export function ProfileForm({ role }: { role: Role }) {
       <PageHeader title="Profile" subtitle={WHO_SEES[role]} />
       {profile === null ? (
         error ? (
-          <Alert>{error}</Alert>
+          <ErrorAlert error={error} />
         ) : (
           <Spinner label="Loading…" />
         )
@@ -109,7 +109,7 @@ export function ProfileForm({ role }: { role: Role }) {
                   </label>
                 ))}
               </div>
-              {error && <Alert>{error}</Alert>}
+              {error && <ErrorAlert error={error} />}
               {saved && <Alert tone="green">Profile saved.</Alert>}
               <div className="flex items-center justify-between gap-3">
                 <p className="text-xs text-ink-500">

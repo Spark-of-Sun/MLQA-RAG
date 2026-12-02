@@ -17,8 +17,9 @@ ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 _INDEX = {ch: i for i, ch in enumerate(ALPHABET)}
 _ALIASES = str.maketrans({"O": "0", "I": "1", "L": "1"})
 
-Kind = Literal["org", "admin"]
-LENGTH: dict[Kind, int] = {"org": 64, "admin": 32}
+# `admin_invite` and `successor` are email-bound invites (task 23.1, R-18.1): Organization Code format, one use.
+Kind = Literal["org", "admin", "admin_invite", "successor"]
+LENGTH: dict[Kind, int] = {"org": 64, "admin": 32, "admin_invite": 64, "successor": 64}
 LOOKUP_LEN = 8
 
 

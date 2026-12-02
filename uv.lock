@@ -92,16 +92,22 @@ name = "audit"
 version = "0.1.0"
 source = { editable = "services/audit" }
 dependencies = [
+    { name = "fastapi" },
     { name = "lmqa-audit" },
+    { name = "lmqa-auth" },
     { name = "lmqa-db" },
     { name = "lmqa-models" },
+    { name = "uvicorn", extra = ["standard"] },
 ]
 
 [package.metadata]
 requires-dist = [
+    { name = "fastapi", specifier = ">=0.165" },
     { name = "lmqa-audit", editable = "libs/lmqa_audit" },
+    { name = "lmqa-auth", editable = "libs/lmqa_auth" },
     { name = "lmqa-db", editable = "libs/lmqa_db" },
     { name = "lmqa-models", editable = "libs/lmqa_models" },
+    { name = "uvicorn", extras = ["standard"], specifier = ">=0.54" },
 ]
 
 [[package]]
@@ -356,16 +362,22 @@ name = "citation-validator"
 version = "0.1.0"
 source = { editable = "services/citation_validator" }
 dependencies = [
+    { name = "fastapi" },
     { name = "lmqa-auth" },
+    { name = "lmqa-db" },
     { name = "lmqa-models" },
     { name = "pyjwt", extra = ["crypto"] },
+    { name = "uvicorn", extra = ["standard"] },
 ]
 
 [package.metadata]
 requires-dist = [
+    { name = "fastapi", specifier = ">=0.165" },
     { name = "lmqa-auth", editable = "libs/lmqa_auth" },
+    { name = "lmqa-db", editable = "libs/lmqa_db" },
     { name = "lmqa-models", editable = "libs/lmqa_models" },
     { name = "pyjwt", extras = ["crypto"], specifier = ">=2.10" },
+    { name = "uvicorn", extras = ["standard"], specifier = ">=0.54" },
 ]
 
 [[package]]
@@ -727,17 +739,25 @@ name = "generation"
 version = "0.1.0"
 source = { editable = "services/generation" }
 dependencies = [
+    { name = "fastapi" },
     { name = "httpx" },
+    { name = "lmqa-auth" },
+    { name = "lmqa-db" },
     { name = "lmqa-keys" },
     { name = "lmqa-models" },
+    { name = "uvicorn", extra = ["standard"] },
     { name = "valkey" },
 ]
 
 [package.metadata]
 requires-dist = [
+    { name = "fastapi", specifier = ">=0.165" },
     { name = "httpx", specifier = ">=0.28" },
+    { name = "lmqa-auth", editable = "libs/lmqa_auth" },
+    { name = "lmqa-db", editable = "libs/lmqa_db" },
     { name = "lmqa-keys", editable = "libs/lmqa_keys" },
     { name = "lmqa-models", editable = "libs/lmqa_models" },
+    { name = "uvicorn", extras = ["standard"], specifier = ">=0.54" },
     { name = "valkey", specifier = ">=6.2" },
 ]
 
@@ -1148,23 +1168,29 @@ name = "identity"
 version = "0.1.0"
 source = { editable = "services/identity" }
 dependencies = [
+    { name = "fastapi" },
     { name = "httpx" },
     { name = "lmqa-audit" },
+    { name = "lmqa-auth" },
     { name = "lmqa-db" },
     { name = "lmqa-keys" },
     { name = "lmqa-models" },
     { name = "lmqa-security" },
+    { name = "uvicorn", extra = ["standard"] },
     { name = "valkey" },
 ]
 
 [package.metadata]
 requires-dist = [
+    { name = "fastapi", specifier = ">=0.165" },
     { name = "httpx", specifier = ">=0.28" },
     { name = "lmqa-audit", editable = "libs/lmqa_audit" },
+    { name = "lmqa-auth", editable = "libs/lmqa_auth" },
     { name = "lmqa-db", editable = "libs/lmqa_db" },
     { name = "lmqa-keys", editable = "libs/lmqa_keys" },
     { name = "lmqa-models", editable = "libs/lmqa_models" },
     { name = "lmqa-security", editable = "libs/lmqa_security" },
+    { name = "uvicorn", extras = ["standard"], specifier = ">=0.54" },
     { name = "valkey", specifier = ">=6.2" },
 ]
 
@@ -1197,6 +1223,7 @@ version = "0.1.0"
 source = { editable = "services/ingestion" }
 dependencies = [
     { name = "defusedxml" },
+    { name = "fastapi" },
     { name = "fonttools" },
     { name = "lmqa-audit" },
     { name = "lmqa-auth" },
@@ -1209,11 +1236,13 @@ dependencies = [
     { name = "pypdf" },
     { name = "pypdfium2" },
     { name = "python-docx" },
+    { name = "uvicorn", extra = ["standard"] },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "defusedxml", specifier = ">=0.7.1" },
+    { name = "fastapi", specifier = ">=0.165" },
     { name = "fonttools", specifier = ">=4.68" },
     { name = "lmqa-audit", editable = "libs/lmqa_audit" },
     { name = "lmqa-auth", editable = "libs/lmqa_auth" },
@@ -1226,6 +1255,7 @@ requires-dist = [
     { name = "pypdf", specifier = ">=7.1" },
     { name = "pypdfium2", specifier = ">=4.30" },
     { name = "python-docx", specifier = ">=1.2" },
+    { name = "uvicorn", extras = ["standard"], specifier = ">=0.54" },
 ]
 
 [[package]]
@@ -1515,6 +1545,7 @@ name = "lmqa-auth"
 version = "0.1.0"
 source = { editable = "libs/lmqa_auth" }
 dependencies = [
+    { name = "fastapi" },
     { name = "httpx" },
     { name = "lmqa-models" },
     { name = "pyjwt", extra = ["crypto"] },
@@ -1522,6 +1553,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
+    { name = "fastapi", specifier = ">=0.165" },
     { name = "httpx", specifier = ">=0.28" },
     { name = "lmqa-models", editable = "libs/lmqa_models" },
     { name = "pyjwt", extras = ["crypto"], specifier = ">=2.15" },
@@ -2917,18 +2949,24 @@ name = "retrieval"
 version = "0.1.0"
 source = { editable = "services/retrieval" }
 dependencies = [
+    { name = "fastapi" },
     { name = "fastembed" },
+    { name = "lmqa-auth" },
     { name = "lmqa-db" },
     { name = "lmqa-models" },
     { name = "lmqa-vectorstore" },
+    { name = "uvicorn", extra = ["standard"] },
 ]
 
 [package.metadata]
 requires-dist = [
+    { name = "fastapi", specifier = ">=0.165" },
     { name = "fastembed", specifier = ">=0.9" },
+    { name = "lmqa-auth", editable = "libs/lmqa_auth" },
     { name = "lmqa-db", editable = "libs/lmqa_db" },
     { name = "lmqa-models", editable = "libs/lmqa_models" },
     { name = "lmqa-vectorstore", editable = "libs/lmqa_vectorstore" },
+    { name = "uvicorn", extras = ["standard"], specifier = ">=0.54" },
 ]
 
 [[package]]

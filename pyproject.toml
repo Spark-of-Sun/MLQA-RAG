@@ -113,7 +113,8 @@ max-line-length = 120
 [tool.ruff.lint.isort]
 known-first-party = [
     "lmqa_models", "lmqa_db", "lmqa_testing", "lmqa_keys", "lmqa_audit", "lmqa_auth", "lmqa_security", "lmqa_vectorstore", "lmqa_objectstore",
-    "gateway", "identity", "ingestion", "retrieval", "generation", "citation_validator", "audit", "ops",
+    "gateway", "gateway_inprocess", "identity", "ingestion", "retrieval", "generation", "citation_validator", "audit",
+    "ops",
 ]
 
 # blueprint 19.2, 19.4. Every test carries exactly one stage marker and one kind marker (enforced in conftest.py).
@@ -191,21 +192,33 @@ extraPaths = [
   "services/identity/src", "services/ingestion/src", "services/ops/src", "services/retrieval/src", "tools",
 ]
 
-# Import boundaries (blueprint 4.7, G0.5). `make lint` runs `lint-imports`; tests/contract proves a violating
-# fixture package fails it (negative control). MVP deviation 1: the gateway still composes the services in one
-# process, so its forbidden contract checks direct imports only; the independence contract covers the rest.
+# Import boundaries (blueprint 4.7, G0.5, R-84). `make lint` runs `lint-imports`; tests/contract proves a violating
+# fixture package fails it (negative control). The gateway edge (`gateway`: routes, guard, HTTP clients) is one of the
+# independent services. `gateway_inprocess` (services/gateway/src) is the one composition root: it wires the services
+# into the edge for local runs (`make start`, `make dev`, SERVICE_TRANSPORT=inprocess) and hosts the answer flow
+# (retrieval, generation, the validator; `gateway_inprocess.answers`). It may import anything; nothing imports it.
 [tool.importlinter]
 root_packages = [
     "lmqa_models", "lmqa_db", "lmqa_keys", "lmqa_audit", "lmqa_auth", "lmqa_security", "lmqa_vectorstore", "lmqa_objectstore",
-    "lmqa_testing", "gateway", "identity", "ingestion", "retrieval", "generation", "citation_validator", "audit",
-    "ops",
+    "lmqa_testing", "gateway", "gateway_inprocess", "identity", "ingestion", "retrieval", "generation",
+    "citation_validator", "audit", "ops",
 ]
 include_external_packages = true
 
 [[tool.importlinter.contracts]]
-name = "No service imports another service (except the MVP gateway composition)"
+name = "No service imports another service, the gateway edge included"
 type = "independence"
-modules = ["identity", "ingestion", "retrieval", "generation", "citation_validator", "audit"]
+modules = ["gateway", "identity", "ingestion", "retrieval", "generation", "citation_validator", "audit", "ops"]
+
+[[tool.importlinter.contracts]]
+name = "Only the composition root imports the services together"
+type = "forbidden"
+source_modules = [
+    "lmqa_models", "lmqa_db", "lmqa_keys", "lmqa_audit", "lmqa_auth", "lmqa_security", "lmqa_vectorstore",
+    "lmqa_objectstore", "lmqa_testing", "gateway", "identity", "ingestion", "retrieval", "generation",
+    "citation_validator", "audit", "ops",
+]
+forbidden_modules = ["gateway_inprocess"]
 
 [[tool.importlinter.contracts]]
 name = "Libraries never import services"
@@ -221,7 +234,9 @@ name = "Gateway does not touch vectors or objects directly"
 type = "forbidden"
 source_modules = ["gateway"]
 forbidden_modules = ["lmqa_vectorstore", "lmqa_objectstore", "qdrant_client", "boto3"]
-allow_indirect_imports = true
+# Indirect imports count too. The one allowed chain: the AWS KMS trust root (`KMS_PROVIDER=aws`) uses boto3 inside
+# lmqa_keys.providers; the gateway never builds an S3 client.
+ignore_imports = ["lmqa_keys.providers -> boto3"]
 
 [[tool.importlinter.contracts]]
 name = "Retrieval reads no objects and calls no LLM"
@@ -230,10 +245,20 @@ source_modules = ["retrieval"]
 forbidden_modules = ["lmqa_objectstore", "generation", "boto3"]
 
 [[tool.importlinter.contracts]]
-name = "Citation validator calls no generative model and reads no vectors or objects"
+name = "Citation validator reads no vectors or objects"
 type = "forbidden"
 source_modules = ["citation_validator"]
-forbidden_modules = ["generation", "lmqa_vectorstore", "lmqa_objectstore", "qdrant_client", "boto3"]
+forbidden_modules = ["lmqa_vectorstore", "lmqa_objectstore", "qdrant_client", "boto3"]
+
+# R-84, R-47.10: the validator is deterministic. No generative model client, directly or through any first-party
+# module: not the generation service, and no vendor SDK (import-linter forbids external packages by their top-level
+# name only, so `google` covers google-genai and google-generativeai). The flag-off V6 judge that calls Gemini is
+# `gateway_inprocess.entailment`, outside the validator.
+[[tool.importlinter.contracts]]
+name = "Citation validator holds no generative LLM client"
+type = "forbidden"
+source_modules = ["citation_validator"]
+forbidden_modules = ["generation", "google", "openai", "anthropic", "vertexai", "litellm", "mistralai", "cohere"]
 
 [[tool.importlinter.contracts]]
 name = "Identity reads no documents, chunks, vectors or audit payloads"
@@ -241,12 +266,15 @@ type = "forbidden"
 source_modules = ["identity"]
 forbidden_modules = ["ingestion", "retrieval", "lmqa_vectorstore", "lmqa_objectstore", "audit"]
 
+# R-84: Qdrant is reached only through lmqa_vectorstore; every other first-party package, the composition root
+# included, has no direct `qdrant_client` import. Indirect chains through lmqa_vectorstore are the allowed path.
 [[tool.importlinter.contracts]]
 name = "Only lmqa_vectorstore holds a Qdrant client"
 type = "forbidden"
 source_modules = [
-    "lmqa_models", "lmqa_db", "lmqa_audit", "lmqa_auth", "lmqa_security", "lmqa_objectstore", "lmqa_testing",
-    "gateway", "identity", "ingestion", "retrieval", "generation", "citation_validator", "audit",
+    "lmqa_models", "lmqa_db", "lmqa_keys", "lmqa_audit", "lmqa_auth", "lmqa_security", "lmqa_objectstore",
+    "lmqa_testing", "gateway", "gateway_inprocess", "identity", "ingestion", "retrieval", "generation",
+    "citation_validator", "audit", "ops",
 ]
 forbidden_modules = ["qdrant_client"]
 allow_indirect_imports = true

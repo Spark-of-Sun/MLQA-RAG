@@ -25,7 +25,7 @@ INFRA_DIR = ROOT / "data" / "infra"
 # `-@dangerous` comes last so no user can run FLUSHALL, CONFIG, DEBUG, KEYS or CLIENT KILL.
 _BASE = "-@all +@connection +acl|whoami +@read +@write +@keyspace +@string +@hash +@list +@set +@sortedset +@scripting"
 VALKEY_RULES = {
-    "gateway": f"~pv:* ~rl:* ~idem:* ~ctx:* resetchannels &revocation:* {_BASE} +@pubsub -@dangerous",
+    "gateway": f"~pv:* ~rl:* ~idem:* ~ctx:* ~sse:* resetchannels &revocation:* {_BASE} +@pubsub -@dangerous",
     "identity": f"~pv:* ~code:* ~ctx:jti:* resetchannels &revocation:* {_BASE} +@pubsub -@dangerous",
     "retrieval": f"~scope:* ~ctx:jti:* resetchannels {_BASE} -@dangerous",
     "generation": f"~cache:* ~ctx:jti:* resetchannels {_BASE} -@dangerous",

@@ -3,6 +3,7 @@ import { redirect } from "next/navigation";
 import { cache } from "react";
 
 import { auth0 } from "@/lib/auth0";
+import { noteSessionAgent } from "@/lib/session-agent";
 import type { Me } from "@/lib/types";
 
 export const API_URL = process.env.LMQA_API_INTERNAL_URL ?? "http://127.0.0.1:8000";
@@ -22,6 +23,7 @@ async function accessToken(): Promise<string | null> {
 export const requireMe = cache(async (): Promise<Me> => {
   const session = await auth0.getSession();
   if (!session) redirect("/auth/login");
+  void noteSessionAgent(session); // task 23.3: device label for the active-sessions list
   const token = await accessToken();
   if (!token) redirect("/auth/login");
   let response: Response;
@@ -40,11 +42,12 @@ export const requireMe = cache(async (): Promise<Me> => {
 
 /**
  * Whether the public website and its docs (`(site)`) are on: the frozen `public_site` feature (DEV-21, pending Q-04).
- * Read from the public health check because visitors are not signed in. Fails closed: unreachable means off.
+ * Read from the public `GET /v1/site` because visitors are not signed in (`/v1/health` is liveness only, DEV-39).
+ * Fails closed: unreachable means off.
  */
 export const publicSiteEnabled = cache(async (): Promise<boolean> => {
   try {
-    const response = await fetch(`${API_URL}/v1/health`, { cache: "no-store" });
+    const response = await fetch(`${API_URL}/v1/site`, { cache: "no-store" });
     if (!response.ok) return false;
     const body = (await response.json()) as { public_site?: unknown };
     return body.public_site === true;

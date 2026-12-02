@@ -14,13 +14,43 @@ export type BffPaths = { [K in keyof paths as K extends `/v1${infer Rest}` ? Res
 
 export const BFF_BASE = "/api/backend";
 
+/** The debugging fields of an error response (verbose bodies, or the `x-request-id` header). Shown only when verbose. */
+export interface ErrorInfo {
+  status?: number;
+  code?: string;
+  detail?: string;
+  endpoint?: string;
+  requestId?: string;
+  exception?: { type: string; message: string };
+}
+
 export class ApiError extends Error {
   constructor(
     public status: number,
     message: string,
+    public info: ErrorInfo = { status },
   ) {
     super(message);
   }
+}
+
+function text(value: unknown): string | undefined {
+  return typeof value === "string" && value ? value : undefined;
+}
+
+/** Read the verbose envelope (`status`, `code`, `detail`, `endpoint`, `request_id`, `exception`) of an error body. */
+export function errorInfoOf(body: unknown, response: Response, endpoint?: string): ErrorInfo {
+  const exception = field(body, "exception");
+  const type = text(field(exception, "type"));
+  const status = field(body, "status");
+  return {
+    status: typeof status === "number" ? status : response.status,
+    code: text(field(body, "code")) ?? text(field(body, "error")),
+    detail: text(field(body, "detail")),
+    endpoint: text(field(body, "endpoint")) ?? endpoint,
+    requestId: text(field(body, "request_id")) ?? text(response.headers.get("x-request-id")),
+    exception: type ? { type, message: text(field(exception, "message")) ?? "" } : undefined,
+  };
 }
 
 function detailOf(body: unknown, status: number): string {
@@ -117,9 +147,13 @@ function storage(): Storage | null {
   }
 }
 
+function endpointOf(request: Request): string {
+  return `${request.method} ${new URL(request.url).pathname}`;
+}
+
 /** Same handling as before the typed client: step-up and expired sessions sign in again; other errors throw. */
 const errors: Middleware = {
-  async onResponse({ response }) {
+  async onResponse({ request, response }) {
     if (response.status === 401) {
       const challenge = response.headers.get("www-authenticate") ?? "";
       const back = window.location.pathname;
@@ -129,7 +163,7 @@ const errors: Middleware = {
         const store = storage();
         const now = Date.now();
         if (isRepeatStepUp(store?.getItem(STEP_UP_MARK) ?? null, step, now)) {
-          throw new ApiError(401, stepUpFailedMessage(step));
+          throw new ApiError(401, stepUpFailedMessage(step), errorInfoOf(body, response, endpointOf(request)));
         }
         store?.setItem(STEP_UP_MARK, stepUpMark(step, now));
         window.location.href = stepUpLoginUrl(back, step);
@@ -142,7 +176,7 @@ const errors: Middleware = {
     }
     if (!response.ok) {
       const parsed: unknown = await response.clone().json().catch(() => null);
-      throw new ApiError(response.status, detailOf(parsed, response.status));
+      throw new ApiError(response.status, detailOf(parsed, response.status), errorInfoOf(parsed, response, endpointOf(request)));
     }
     return undefined;
   },
@@ -162,7 +196,7 @@ export async function read<T>(call: Promise<{ data?: unknown; response: Response
   return data as T;
 }
 
-type Method = "GET" | "POST" | "PATCH" | "DELETE";
+type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 type UntypedRequest = (method: Method, url: string, init?: { body?: unknown }) => Promise<{ data?: unknown; response: Response }>;
 
 function call<T>(method: Method, path: string, body?: unknown): Promise<T> {
@@ -177,8 +211,9 @@ function call<T>(method: Method, path: string, body?: unknown): Promise<T> {
 export const api = {
   get: <T>(path: string) => call<T>("GET", path),
   post: <T>(path: string, body?: unknown) => call<T>("POST", path, body ?? {}),
+  put: <T>(path: string, body: unknown) => call<T>("PUT", path, body),
   patch: <T>(path: string, body: unknown) => call<T>("PATCH", path, body),
-  del: <T = void>(path: string) => call<T>("DELETE", path),
+  del: <T = void>(path: string, body?: unknown) => call<T>("DELETE", path, body),
   upload: <T>(path: string, form: FormData) => call<T>("POST", path, form),
 };
 
@@ -190,4 +225,15 @@ export function notifyChatsChanged() {
 
 export function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : "Something went wrong.";
+}
+
+/** An error to show: the `errorMessage` text plus the debugging fields that `<ErrorAlert>` shows when verbose. */
+export interface Failure {
+  message: string;
+  info?: ErrorInfo;
+}
+
+export function failure(error: unknown, prefix?: string): Failure {
+  const message = errorMessage(error);
+  return { message: prefix ? `${prefix}: ${message}` : message, info: error instanceof ApiError ? error.info : undefined };
 }

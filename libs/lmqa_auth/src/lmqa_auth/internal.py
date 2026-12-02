@@ -12,17 +12,23 @@ from __future__ import annotations
 
 import hmac
 from collections.abc import Callable, Mapping
-from typing import Annotated
+from typing import Annotated, Protocol
 
 from fastapi import Header, HTTPException, Request
 
-from lmqa_auth.context import ContextClaims, ContextTokenError, ContextVerifier
+from lmqa_auth.context import ContextClaims, ContextTokenError
 
 STATE_CHANGING = {"POST", "PUT", "PATCH", "DELETE"}
 
 
+class Verifies(Protocol):
+    """`ContextVerifier`, or `lmqa_auth.service_app.BundleVerifier` over the published trust bundle."""
+
+    def verify(self, token: str, *, state_changing: bool = False) -> ContextClaims: ...
+
+
 def context_dependency(
-    verifier: ContextVerifier,
+    verifier: Verifies,
     credentials: Mapping[str, str],
     allowed_callers: frozenset[str] = frozenset({"gateway"}),
 ) -> Callable[..., ContextClaims]:

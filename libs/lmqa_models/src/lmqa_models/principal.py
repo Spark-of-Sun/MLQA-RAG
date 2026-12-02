@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
+from typing import Any
 
 
 @dataclass(frozen=True)
@@ -45,3 +47,51 @@ class Principal:
     @property
     def role(self) -> str | None:
         return self.membership.role if self.membership else None
+
+
+@dataclass(frozen=True)
+class Actor:
+    """A human acting on a governance request: a customer user or an operator, with their step-up proof.
+    Shared by the gateway, which builds it from the verified token, and identity's `GovernanceService`."""
+
+    id: str
+    kind: str  # user | operator
+    roles: frozenset[str]
+    authenticator_id: str | None = None
+    step_up_at: datetime | None = None
+
+
+def wire_status(status: str) -> str:
+    """The membership state as the MVP API and frontend name it: section 6.2 `pending_approval` is `pending`."""
+    return "pending" if status == "pending_approval" else status
+
+
+def me_view(p: Principal) -> dict[str, Any]:
+    """`GET /v1/me` without the feature list: the caller and their membership, from the resolved principal only."""
+    m = p.membership
+    membership = None
+    if m is not None:
+        membership = {
+            "id": m.id,
+            "role": m.role,
+            "status": wire_status(m.status),
+            "active": m.active,
+            "organization": {
+                "id": m.org_id,
+                "name": m.org_name,
+                "kind": m.org_kind,
+                "status": m.org_status,
+            },
+            "workspace": None
+            if m.workspace_id is None
+            else {
+                "id": m.workspace_id,
+                "name": m.workspace_name,
+                "status": m.workspace_status,
+                "owner_linked_admin": m.owner_linked_admin,
+            },
+        }
+    return {
+        "user": {"id": p.user_id, "email": p.email, "name": p.name},
+        "membership": membership,
+    }

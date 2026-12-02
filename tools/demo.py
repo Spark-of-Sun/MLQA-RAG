@@ -36,7 +36,7 @@ warnings.filterwarnings("ignore", category=DeprecationWarning)
 from fastapi.testclient import TestClient  # noqa: E402
 from real_identity import Identity, load  # noqa: E402
 
-from gateway.app import create_app  # noqa: E402
+from gateway_inprocess.app import create_app  # noqa: E402
 
 DEMO_DB = "lmqa_demo"
 CAST = ["demo-alice", "demo-bob", "demo-carol", "demo-dave", "demo-erin", "demo-frank"]
@@ -121,7 +121,7 @@ class User:
         body: dict[str, Any] = {"question": question}
         if conversation_id:
             body["conversation_id"] = conversation_id
-        resp = self.post("/queries", body)
+        resp = self.post("/query", body)
         if resp.status_code != 200:
             print(f"   {R}query failed: HTTP {resp.status_code} {resp.text[:300]}{X}")
             return {}
@@ -271,7 +271,7 @@ def main() -> int:  # noqa: C901, PLR0915 - one linear flow; splitting it is a D
         step("Path C: Carol joins Bob's workspace as a tenant with the Admin Code")
         admin_code = bob.post("/workspace/code").json()["code"]
         check("Admin Code generated (32 characters)", len(admin_code.replace("-", "")) == 32)
-        preview = carol.post("/onboarding/preview-tenant", {"code": admin_code}).json()
+        preview = carol.post("/onboarding/join-tenant/preview", {"code": admin_code}).json()
         check(
             "preview names the workspace and admin",
             preview.get("workspace") == "Litigation" and preview.get("admin") == bob.name,
@@ -282,10 +282,10 @@ def main() -> int:  # noqa: C901, PLR0915 - one linear flow; splitting it is a D
             "Carol requests to join",
             carol.post("/onboarding/join-tenant", {"code": admin_code}).status_code == 201,
         )
-        members = bob.get("/workspace/members").json()
+        members = bob.get("/workspace/tenants").json()
         check(
             "Bob approves Carol",
-            bob.post(f"/workspace/members/{members[0]['id']}/approve").status_code == 200,
+            bob.post(f"/workspace/tenants/{members[0]['id']}/approve").status_code == 200,
         )
 
         step("Second organization: Dave creates a hospital, Erin is its admin")
@@ -366,11 +366,11 @@ def main() -> int:  # noqa: C901, PLR0915 - one linear flow; splitting it is a D
         )
         check(
             "Super Admin has no route to questions (404)",
-            alice.post("/queries", {"question": "hello?"}).status_code == 404,
+            alice.post("/query", {"question": "hello?"}).status_code == 404,
         )
         check(
             "tenant has no route to Manage Tenants (404)",
-            carol.get("/workspace/members").status_code == 404,
+            carol.get("/workspace/tenants").status_code == 404,
         )
 
         step("Questions with verified citations (blueprint 11.6)")
@@ -418,7 +418,7 @@ def main() -> int:  # noqa: C901, PLR0915 - one linear flow; splitting it is a D
             a5.get("outcome") == "refused" and not a5.get("citations"),
         )
 
-        reopened = carol.get(f"/queries/{a2.get('id')}").json() if a2.get("id") else {}
+        reopened = carol.get(f"/query/{a2.get('id')}").json() if a2.get("id") else {}
         check(
             "history re-opens with citation text re-read under RLS",
             bool(reopened.get("citations")) and all(c.get("text") for c in reopened["citations"]),
@@ -468,7 +468,7 @@ def main() -> int:  # noqa: C901, PLR0915 - one linear flow; splitting it is a D
         )
         check(
             "Bob cannot post into Carol's chat (404)",
-            bob.post("/queries", {"question": "What else?", "conversation_id": conv_c}).status_code
+            bob.post("/query", {"question": "What else?", "conversation_id": conv_c}).status_code
             == 404,
         )
         check(
@@ -500,7 +500,7 @@ def main() -> int:  # noqa: C901, PLR0915 - one linear flow; splitting it is a D
         )
         check("Bob deletes his own chat", bob.delete(f"/conversations/{conv_b}").status_code == 204)
         check(
-            "its questions are gone with it", bob.get(f"/queries/{a1.get('id')}").status_code == 404
+            "its questions are gone with it", bob.get(f"/query/{a1.get('id')}").status_code == 404
         )
         with connect(settings, "lmqa_app", database=DEMO_DB) as conn:
             with connect(settings, "svc_identity", database=DEMO_DB) as sys_conn:
@@ -523,8 +523,8 @@ def main() -> int:  # noqa: C901, PLR0915 - one linear flow; splitting it is a D
         step("Sharing: a member shares with the admin, the admin shares with selected members")
         frank = User(client, cast["demo-frank"])
         frank.post("/onboarding/join-tenant", {"code": admin_code})
-        pending = [x for x in bob.get("/workspace/members").json() if x["status"] == "pending"]
-        bob.post(f"/workspace/members/{pending[0]['id']}/approve")
+        pending = [x for x in bob.get("/workspace/tenants").json() if x["status"] == "pending"]
+        bob.post(f"/workspace/tenants/{pending[0]['id']}/approve")
         ids = {u.label: u.get("/me").json()["user"]["id"] for u in (bob, carol, frank)}
         witness = carol.upload(
             "witness-note.txt",
@@ -637,7 +637,7 @@ def main() -> int:  # noqa: C901, PLR0915 - one linear flow; splitting it is a D
             carol.get("/me").json()["user"]["name"] == "Carol M. Diaz",
         )
         row_c = next(
-            (x for x in bob.get("/workspace/members").json() if x["user_id"] == ids["carol"]),
+            (x for x in bob.get("/workspace/tenants").json() if x["user_id"] == ids["carol"]),
             {},
         )
         check(
@@ -660,11 +660,11 @@ def main() -> int:  # noqa: C901, PLR0915 - one linear flow; splitting it is a D
         )
         check(
             "a member has no route to other members' profiles (404)",
-            carol.get("/workspace/members").status_code == 404,
+            carol.get("/workspace/tenants").status_code == 404,
         )
 
         step("Audit sections and filters")
-        lib_c = carol.get("/audit?category=library").json()
+        lib_c = carol.get("/audit/me?category=library").json()
         check(
             "Carol's Library section: only document events, including Bob's briefing shared with her",
             lib_c
@@ -674,16 +674,16 @@ def main() -> int:  # noqa: C901, PLR0915 - one linear flow; splitting it is a D
         )
         check(
             "Frank's audit does not show the briefing shared with Carol only",
-            all(e["target_id"] != briefing["id"] for e in frank.get("/audit").json()),
+            all(e["target_id"] != briefing["id"] for e in frank.get("/audit/me").json()),
         )
-        chats_audit = carol.get("/audit?category=chats").json()
+        chats_audit = carol.get("/audit/me?category=chats").json()
         acts = {e["action"] for e in chats_audit}
         check(
             "Carol's Chats section: chat started, renamed and each question",
             {"conversation.created", "conversation.renamed", "query.answered"} <= acts
             and all(a.startswith(("query.", "conversation.")) for a in acts),
         )
-        all_c = carol.get("/audit").json()
+        all_c = carol.get("/audit/me").json()
         check(
             "Carol's All activity includes her approval and profile change",
             {"tenant.approve", "profile.updated"} <= {e["action"] for e in all_c},
@@ -691,18 +691,20 @@ def main() -> int:  # noqa: C901, PLR0915 - one linear flow; splitting it is a D
         vc = carol.get("/audit/verify")
         check("a member can verify the hash chain", vc.status_code == 200 and vc.json()["ok"])
         memo_events = [
-            e for e in bob.get("/audit?category=library").json() if e["target_id"] == memo["id"]
+            e
+            for e in bob.get("/workspace/audit?category=library").json()
+            if e["target_id"] == memo["id"]
         ]
         check(
             "Bob's audit shows Carol's private memo without its title",
             bool(memo_events) and all("title" not in e["payload"] for e in memo_events),
         )
-        probe = bob.get("/audit?q=Rivera%20Logistics%20intake").json()
+        probe = bob.get("/workspace/audit?q=Rivera%20Logistics%20intake").json()
         check(
             "searching for the private memo's title finds nothing for Bob",
             all(e["target_id"] != memo["id"] for e in probe),
         )
-        by_carol = bob.get(f"/audit?category=members&actor={ids['Carol Diaz']}").json()
+        by_carol = bob.get(f"/workspace/audit?category=members&actor={ids['Carol Diaz']}").json()
         check(
             "filters combine: Members section + person = Carol",
             by_carol
@@ -714,11 +716,11 @@ def main() -> int:  # noqa: C901, PLR0915 - one linear flow; splitting it is a D
         )
         check(
             "date filter: nothing before 2001",
-            bob.get("/audit?until=2001-01-01T00:00:00Z").json() == [],
+            bob.get("/workspace/audit?until=2001-01-01T00:00:00Z").json() == [],
         )
         check(
             "an unknown section is rejected (400)",
-            bob.get("/audit?category=billing").status_code == 400,
+            bob.get("/workspace/audit?category=billing").status_code == 400,
         )
 
         step("Database is the final authority (direct SQL as the runtime role)")
@@ -741,16 +743,16 @@ def main() -> int:  # noqa: C901, PLR0915 - one linear flow; splitting it is a D
             )
 
         step("Lifecycle: suspension applies on the next request")
-        cm = bob.get("/workspace/members").json()[0]
-        bob.post(f"/workspace/members/{cm['id']}/suspend")
+        cm = bob.get("/workspace/tenants").json()[0]
+        bob.post(f"/workspace/tenants/{cm['id']}/suspend")
         check("suspended tenant is blocked (403)", carol.get("/documents").status_code == 403)
-        bob.post(f"/workspace/members/{cm['id']}/reactivate")
+        bob.post(f"/workspace/tenants/{cm['id']}/reactivate")
         check("reactivated tenant has access again", carol.get("/documents").status_code == 200)
 
         step("Audit chain (blueprint 13)")
         v = bob.get("/audit/verify").json()
         check("hash chain intact", v["ok"], f"{v['events_in_scope']} events in Bob's workspace")
-        sa_events = alice.get("/audit").json()
+        sa_events = alice.get("/org/audit").json()
         check(
             "Super Admin sees organization events only",
             sa_events

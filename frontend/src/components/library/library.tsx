@@ -3,9 +3,10 @@
 import { AlertTriangle, FileText, Lock, Share2, Trash2, UploadCloud, UserCheck, Users } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { Alert, Badge, Card, ConfirmButton, EmptyState, PageHeader, Spinner, StatusBadge } from "@/components/ui";
+import { Alert, Badge, Card, ConfirmButton, EmptyState, ErrorAlert, PageHeader, Spinner, StatusBadge } from "@/components/ui";
+import { DocumentControls } from "@/components/library/document-controls";
 import { LocalTime } from "@/components/local-time";
-import { api, errorMessage } from "@/lib/api-client";
+import { api, failure, type Failure } from "@/lib/api-client";
 import { formatBytes } from "@/lib/format";
 import { uploadDocument } from "@/lib/upload";
 import type { DocumentRow, MemberRow } from "@/lib/types";
@@ -73,7 +74,7 @@ export function Library({
   );
   const chooseAudience = isAdmin && audiences.length > 1;
   const [docs, setDocs] = useState<DocumentRow[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | Failure | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [audience, setAudience] = useState<Audience>(isAdmin && workspaceVisibility ? "workspace" : "private");
   const [shareWithAdmin, setShareWithAdmin] = useState(false);
@@ -87,7 +88,7 @@ export function Library({
     try {
       setDocs(await api.get<DocumentRow[]>("documents"));
     } catch (e) {
-      setError(errorMessage(e));
+      setError(failure(e));
     }
   }, []);
 
@@ -98,7 +99,7 @@ export function Library({
   useEffect(() => {
     if (!isAdmin || !namedShares) return;
     api
-      .get<MemberRow[]>("workspace/members")
+      .get<MemberRow[]>("workspace/tenants")
       .then((rows) => { setMembers(rows.filter((r) => r.status === "active")); })
       .catch(() => { setMembers([]); });
   }, [isAdmin, namedShares]);
@@ -139,7 +140,7 @@ export function Library({
         await uploadDocument(file, { visibility, shareWith }, presignedUpload);
         ok += 1;
       } catch (e) {
-        setError(`${file.name}: ${errorMessage(e)}`);
+        setError(failure(e, file.name));
       }
     }
     setUploading(null);
@@ -154,7 +155,7 @@ export function Library({
       setNotice(`Deleted “${doc.title}”.`);
       await load();
     } catch (e) {
-      setError(errorMessage(e));
+      setError(failure(e));
     }
   }
 
@@ -287,7 +288,7 @@ export function Library({
           )}
         </div>
         <div className="mt-3 space-y-2">
-          {error && <Alert>{error}</Alert>}
+          {error && <ErrorAlert error={error} />}
           {notice && <Alert tone="green">{notice}</Alert>}
         </div>
       </Card>
@@ -355,6 +356,7 @@ export function Library({
                     <td className="px-3 py-3 text-xs text-ink-600">{d.mine ? "You" : d.owner}</td>
                     <td className="px-3 py-3 text-xs whitespace-nowrap text-ink-500"><LocalTime iso={d.created_at} format="ago" empty="never" /></td>
                     <td className="px-5 py-3 text-right">
+                      <DocumentControls doc={d} isAdmin={isAdmin} onChanged={async (m) => { setNotice(m); await load(); }} />
                       {(d.mine || (isAdmin && d.visibility === "workspace")) && (
                         <ConfirmButton label="Delete" variant="ghost" onConfirm={() => remove(d)} confirmLabel="Delete?" />
                       )}

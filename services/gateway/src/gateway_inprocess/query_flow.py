@@ -40,7 +40,7 @@ from citation_validator import (
     recheck_integrity,
     validate,
 )
-from gateway.entailment import v6_judge
+from gateway_inprocess.entailment import v6_judge
 from generation import GenerationService, LLMError, Turn, load_ledger
 from lmqa_db import Database, Scope
 from lmqa_keys import Field, FieldCipher
@@ -120,7 +120,7 @@ class QueryFlow:
         self._retrieval = retrieval
         self._generation = generation
         self.keys = keys
-        # V6 (gateway.entailment): the pinned NLI model with `pinned_nli_validator` on, else the LLM entailment judge
+        # V6 (entailment.py): the pinned NLI model with `pinned_nli_validator` on, else the LLM entailment judge
         # that can only remove. Both fail closed. No local model is loaded while the feature is off.
         self.nli = v6_judge(settings)
 

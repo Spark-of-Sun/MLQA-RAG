@@ -5,7 +5,8 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 
-import { CHATS_CHANGED, api, errorMessage, notifyChatsChanged } from "@/lib/api-client";
+import { ErrorDetails } from "@/components/ui";
+import { CHATS_CHANGED, api, failure, notifyChatsChanged, type Failure } from "@/lib/api-client";
 import type { ChatSummary } from "@/lib/types";
 
 function group(chats: ChatSummary[]): [string, ChatSummary[]][] {
@@ -33,7 +34,7 @@ export function ChatList() {
   const router = useRouter();
   const activeId = pathname.startsWith("/chat/") ? pathname.slice("/chat/".length) : null;
   const [chats, setChats] = useState<ChatSummary[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | Failure | null>(null);
   const [editing, setEditing] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
   const [confirming, setConfirming] = useState<string | null>(null);
@@ -43,7 +44,7 @@ export function ChatList() {
       setChats(await api.get<ChatSummary[]>("conversations?limit=100"));
       setError(null);
     } catch (e) {
-      setError(errorMessage(e));
+      setError(failure(e));
     }
   }, []);
 
@@ -62,7 +63,7 @@ export function ChatList() {
       await api.patch(`conversations/${id}`, { title });
       notifyChatsChanged();
     } catch (e) {
-      setError(errorMessage(e));
+      setError(failure(e));
     }
   }
 
@@ -73,7 +74,7 @@ export function ChatList() {
       if (id === activeId) router.push("/chat");
       notifyChatsChanged();
     } catch (e) {
-      setError(errorMessage(e));
+      setError(failure(e));
     }
   }
 
@@ -88,7 +89,12 @@ export function ChatList() {
         </Link>
       </div>
       <div className="flex-1 overflow-y-auto px-2 pb-4">
-        {error && <p className="px-2 py-1 text-xs text-rose-700">{error}</p>}
+        {error && (
+          <div className="px-2 py-1 text-xs text-rose-700">
+            <p>{typeof error === "string" ? error : error.message}</p>
+            {typeof error !== "string" && <ErrorDetails info={error.info} />}
+          </div>
+        )}
         {chats === null && !error && <p className="px-3 py-2 text-sm text-ink-400">Loading chats…</p>}
         {chats?.length === 0 && (
           <p className="px-3 py-2 text-sm text-ink-400">No chats yet. Your conversations are private to you.</p>

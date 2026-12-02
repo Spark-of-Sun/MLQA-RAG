@@ -1,7 +1,8 @@
 """LLM entailment for V6 while the pinned NLI validator is off (FEATURE_PINNED_NLI_VALIDATOR=off).
 
 contracts/features.toml describes the flag-off mode as "MVP: LLM entailment that can only remove". The gateway wraps
-`LLMEntailment` as the V6 judge (gateway.entailment); the citation validator itself still calls no LLM (R-47.10).
+`LLMEntailment` as the V6 judge (gateway_inprocess.entailment); the citation validator itself still calls no LLM
+(R-47.10).
 One request per sentence, because sentences are validated one at a time as they are released. The prompt is the
 `verify` entry of prompts/registry.toml, the schema `VERIFY_SCHEMA` (both from the removed VERIFY_ENTAILMENT pass).
 

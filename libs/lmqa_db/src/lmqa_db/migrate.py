@@ -11,6 +11,7 @@ revision matching the files recorded there, then upgrades from it.
 Roles (created here because they need passwords from settings; design "Database roles", KD-2, DEV-13, DEV-48):
   lmqa_owner     owns the schema, runs migrations, never used at runtime
   policy_helper  NOLOGIN; owns the STABLE SECURITY DEFINER lookup helpers (db/policies/95_helper_owner.sql)
+  alert_writer   NOLOGIN; owns alert_raise, holds only INSERT on alerts (db/policies/40_alerts.sql, R-63)
   lmqa_app       MVP data plane, NOBYPASSRLS: sees content only through row-level security
   svc_*          one NOBYPASSRLS login role per service (DB_SERVICE_ROLES), owns nothing
   lmqa_system    removed (DEV-13): dropped if it still exists; only if it still holds privileges somewhere is it
@@ -40,6 +41,9 @@ ALEMBIC_INI = Path(__file__).resolve().parents[2] / "alembic.ini"
 SERVICE_ROLES = DB_SERVICE_ROLES
 ROLES = ("lmqa_owner", "lmqa_app", *SERVICE_ROLES)
 HELPER_OWNER = "policy_helper"
+# NOLOGIN owner of alert_raise (db/policies/40_alerts.sql, task 19.8): INSERT on alerts is its only table privilege.
+ALERT_WRITER = "alert_writer"
+NOLOGIN_OWNERS = (HELPER_OWNER, ALERT_WRITER)
 RETIRED_ROLES = ("lmqa_system",)
 
 
@@ -97,16 +101,17 @@ def bootstrap(settings: Settings, database: str) -> None:
                         sql.Identifier(role), sql.Literal(passwords[role])
                     )
                 )
-        cur.execute(
-            sql.SQL(
-                "{} role {} with nologin nosuperuser nocreatedb nocreaterole nobypassrls"
-            ).format(
-                sql.SQL("alter" if _exists(cur, HELPER_OWNER) else "create"),
-                sql.Identifier(HELPER_OWNER),
+        for owner in NOLOGIN_OWNERS:
+            cur.execute(
+                sql.SQL(
+                    "{} role {} with nologin nosuperuser nocreatedb nocreaterole nobypassrls"
+                ).format(
+                    sql.SQL("alter" if _exists(cur, owner) else "create"),
+                    sql.Identifier(owner),
+                )
             )
-        )
-        # lmqa_owner replaces the helpers on every migrate, so it must be able to act as their owner.
-        cur.execute(sql.SQL("grant {} to lmqa_owner").format(sql.Identifier(HELPER_OWNER)))
+            # lmqa_owner replaces the definer functions on every migrate, so it must be able to act as their owner.
+            cur.execute(sql.SQL("grant {} to lmqa_owner").format(sql.Identifier(owner)))
         for role in RETIRED_ROLES:
             if _exists(cur, role):
                 _drop_retired(cur, role)
@@ -119,12 +124,11 @@ def bootstrap(settings: Settings, database: str) -> None:
         conn.execute("create extension if not exists vector")
         conn.execute("revoke all on schema public from public")
         conn.execute("grant all on schema public to lmqa_owner")
-        # ALTER FUNCTION ... OWNER TO policy_helper needs CREATE on the schema for the new owner.
-        conn.execute(
-            sql.SQL("grant usage, create on schema public to {}").format(
-                sql.Identifier(HELPER_OWNER)
+        # ALTER FUNCTION ... OWNER TO policy_helper / alert_writer needs CREATE on the schema for the new owner.
+        for owner in NOLOGIN_OWNERS:
+            conn.execute(
+                sql.SQL("grant usage, create on schema public to {}").format(sql.Identifier(owner))
             )
-        )
 
 
 def _run_file(conn: psycopg.Connection, path: Path) -> None:

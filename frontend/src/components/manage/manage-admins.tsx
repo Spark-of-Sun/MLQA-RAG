@@ -3,22 +3,31 @@
 import { UserCog } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 
+import { AdminDrawer } from "@/components/manage/admin-drawer";
 import { CodePanel } from "@/components/manage/code-panel";
-import { Alert, Button, Card, ConfirmButton, EmptyState, PageHeader, Spinner, StatusBadge } from "@/components/ui";
+import { CoOwnerCard } from "@/components/manage/co-owner";
+import { InviteDialog } from "@/components/manage/invite-dialog";
+import { OrgSettings } from "@/components/manage/org-settings";
+import { OperatorApprovals } from "@/components/manage/operator-approvals";
+import { ReasonButton, type Reason } from "@/components/manage/reason-dialog";
+import { Button, Card, ConfirmButton, EmptyState, ErrorAlert, PageHeader, Spinner, StatusBadge } from "@/components/ui";
 import { LocalTime } from "@/components/local-time";
-import { api, errorMessage } from "@/lib/api-client";
+import { api, failure, type Failure } from "@/lib/api-client";
 import type { AdminRow } from "@/lib/types";
 
 /** `usage` is the frozen `usage_counts` feature (DEV-21): while it is off the gateway sends no counts. */
 export function ManageAdmins({ orgName, usage }: { orgName: string; usage: boolean }) {
   const [rows, setRows] = useState<AdminRow[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | Failure | null>(null);
+  const [drawer, setDrawer] = useState<AdminRow | null>(null);
 
   const load = useCallback(async () => {
     try {
-      setRows(await api.get<AdminRow[]>("org/admins"));
+      // Pending requests are pinned to the top (blueprint 17.2); the order is otherwise the server's.
+      const admins = await api.get<AdminRow[]>("org/admins");
+      setRows(admins.sort((a, b) => Number(b.status === "pending") - Number(a.status === "pending")));
     } catch (e) {
-      setError(errorMessage(e));
+      setError(failure(e));
     }
   }, []);
 
@@ -26,13 +35,14 @@ export function ManageAdmins({ orgName, usage }: { orgName: string; usage: boole
     void load();
   }, [load]);
 
-  async function act(id: string, action: string, body?: { owner_linked: boolean }) {
+  async function act(id: string, action: string, body?: { owner_linked?: boolean } & Partial<Reason>) {
     setError(null);
     try {
-      await api.post(`org/admins/${id}/${action}`, body);
+      // §15.4: removal is DELETE on the membership; the other decisions are POST .../{action}.
+      await (action === "remove" ? api.del(`org/admins/${id}`, body) : api.post(`org/admins/${id}/${action}`, body));
       await load();
     } catch (e) {
-      setError(errorMessage(e));
+      setError(failure(e));
     }
   }
 
@@ -50,7 +60,9 @@ export function ManageAdmins({ orgName, usage }: { orgName: string; usage: boole
       />
       <div className="space-y-6">
         <CodePanel kind="org" />
-        {error && <Alert>{error}</Alert>}
+        <InviteDialog />
+        <CoOwnerCard />
+        {error && <ErrorAlert error={error} />}
         <Card>
           <div className="flex items-center justify-between border-b border-ink-100 px-5 py-3">
             <h2 className="font-semibold text-ink-950">Admins and workspaces</h2>
@@ -83,7 +95,9 @@ export function ManageAdmins({ orgName, usage }: { orgName: string; usage: boole
                   {rows.map((r) => (
                     <tr key={r.id} className={r.status === "pending" ? "bg-amber-50/40" : undefined}>
                       <td className="px-5 py-3">
-                        <p className="font-medium text-ink-900">{r.name || r.email}</p>
+                        <button type="button" onClick={() => { setDrawer(r); }} className="text-left font-medium text-ink-900 hover:underline">
+                          {r.name || r.email}
+                        </button>
                         {r.name && <p className="text-xs text-ink-500">{r.email}</p>}
                       </td>
                       <td className="px-3 py-3 text-ink-700">{r.workspace_name}</td>
@@ -101,24 +115,24 @@ export function ManageAdmins({ orgName, usage }: { orgName: string; usage: boole
                         <div className="flex justify-end gap-2">
                           {r.status === "pending" && (
                             <>
-                              <Button className="px-2.5 py-1.5 text-xs" onClick={() => act(r.id, "approve")}>
+                              <Button className="px-2.5 py-1.5 text-xs" onClick={() => void act(r.id, "approve")}>
                                 Approve
                               </Button>
                               <ConfirmButton
                                 label="Approve as owner-linked"
                                 onConfirm={() => act(r.id, "approve", { owner_linked: true })}
                               />
-                              <ConfirmButton label="Reject" onConfirm={() => act(r.id, "reject")} />
+                              <ReasonButton label="Reject" title={`Reject ${r.name || r.email || "admin"}`} onConfirm={(why) => act(r.id, "reject", why)} />
                             </>
                           )}
-                          {r.status === "active" && <ConfirmButton label="Suspend" onConfirm={() => act(r.id, "suspend")} />}
+                          {r.status === "active" && <ReasonButton label="Suspend" title={`Suspend ${r.name || r.email || "admin"}`} onConfirm={(why) => act(r.id, "suspend", why)} />}
                           {r.status === "suspended" && (
-                            <Button variant="secondary" className="px-2.5 py-1.5 text-xs" onClick={() => act(r.id, "reactivate")}>
+                            <Button variant="secondary" className="px-2.5 py-1.5 text-xs" onClick={() => void act(r.id, "reactivate")}>
                               Reactivate
                             </Button>
                           )}
                           {(r.status === "active" || r.status === "suspended") && (
-                            <ConfirmButton label="Remove" onConfirm={() => act(r.id, "remove")} />
+                            <ReasonButton label="Remove" title={`Remove ${r.name || r.email || "admin"}`} onConfirm={(why) => act(r.id, "remove", why)} />
                           )}
                         </div>
                       </td>
@@ -129,12 +143,17 @@ export function ManageAdmins({ orgName, usage }: { orgName: string; usage: boole
             </div>
           )}
         </Card>
+        <OrgSettings />
+        <OperatorApprovals scope="org" />
         <p className="text-xs text-ink-500">
           Suspending an admin freezes their workspace at once: the admin and its members lose access on their next request.
           Removing an admin ends their membership for good; the workspace stays frozen for a successor. Approve as
           owner-linked only for the organization owner&apos;s own second identity: its members are told.
         </p>
       </div>
+      {drawer && (
+        <AdminDrawer id={drawer.id} title={drawer.name || drawer.email || "Admin"} onClose={() => { setDrawer(null); }} />
+      )}
     </div>
   );
 }

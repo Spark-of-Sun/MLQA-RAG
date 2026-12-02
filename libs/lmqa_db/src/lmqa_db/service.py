@@ -69,6 +69,11 @@ class ServiceDatabase:
     def close(self) -> None:
         self._pool.close()
 
+    def ping(self) -> None:
+        """Readiness: one round trip as this role (raises when the pool or the database is down)."""
+        with self._pool.connection() as conn:
+            conn.execute("select 1")
+
     def boot_self_test(self) -> None:
         with self._pool.connection() as conn, conn.transaction():
             problems = [
@@ -137,8 +142,20 @@ class OrgRouter:
         for db in self._silos.values():
             db.close()
 
+    def ping(self) -> None:
+        self._pooled.ping()
+
     def register(self, org_id: UUID | str, deployment: str) -> None:
+        if deployment not in ("pooled", "silo"):
+            raise ValueError("deployment must be pooled or silo")
         self._deployment[str(org_id)] = deployment
+
+    def route(self, org_id: UUID | str, deployment: str | None) -> ServiceDatabase:
+        """The database for `org_id`, given the deployment the caller read from `organizations.deployment` (the
+        gateway passes it in the context token); None keeps what was registered, pooled by default."""
+        if deployment:
+            self.register(org_id, deployment)
+        return self.for_org(org_id)
 
     def for_org(self, org_id: UUID | str) -> ServiceDatabase:
         key = str(org_id)

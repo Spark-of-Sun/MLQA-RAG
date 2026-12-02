@@ -23,6 +23,8 @@ export default function robots(): MetadataRoute.Robots {
         "/manage-tenants",
         "/matters",
         "/reviews",
+        "/walls",
+        "/review",
       ],
     },
     sitemap: `${SITE_URL}/sitemap.xml`,

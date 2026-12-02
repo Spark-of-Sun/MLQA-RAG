@@ -1,9 +1,6 @@
-import type { Metadata } from "next";
+import { permanentRedirect } from "next/navigation";
 
-import { GovernanceCenter } from "@/components/governance/governance-center";
-
-export const metadata: Metadata = { title: "Governance" };
-
-export default function OrganizationGovernancePage() {
-  return <GovernanceCenter title="Organization governance" />;
+// Old address of organization governance; the §17.1 route is /governance.
+export default function OrganizationGovernanceRedirect() {
+  permanentRedirect("/governance");
 }

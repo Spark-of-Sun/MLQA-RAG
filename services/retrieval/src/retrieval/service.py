@@ -256,6 +256,8 @@ class RetrievalService:
             ]
             rows = self._rows(scope, [cid for cid, _ in pool] + carry) if pool or carry else {}
         timings["search_ms"] = _ms(t1)
+        if refused and vscope is not None and not vscope.overfetch:
+            self._alert_vector_refused(p, m.org_id, m.workspace_id)
 
         dropped: list[Dropped] = [Dropped(cid, "not_visible", score) for cid, score in refused]
         dropped += [Dropped(cid, "not_visible", score) for cid, score in pool if cid not in rows]
@@ -388,6 +390,23 @@ class RetrievalService:
             [chunk_ids],
         ).fetchall()
         return {str(r["id"]): r for r in _open(self._keys, scope, rows)}
+
+    def _alert_vector_refused(self, p: Principal, org_id: Any, workspace_id: Any) -> None:
+        """R-63.1: a vector hit PostgreSQL refused is an isolation signal. Raised through `alert_raise`
+        (db/policies/40_alerts.sql) in its own transaction; IDs and the hour only, never the question or passages.
+        A lost alert is logged and never changes the answer."""
+        try:
+            with self._db.scoped(p.user_id) as scope:
+                scope.execute(
+                    "select alert_raise('vector_rls_refused', %s, %s, %s)",
+                    [
+                        str(org_id),
+                        str(workspace_id),
+                        f"{workspace_id}:{time.strftime('%Y%m%d%H', time.gmtime())}",
+                    ],
+                )
+        except Exception as exc:
+            log.warning("vector_rls_refused alert not recorded (%s)", type(exc).__name__)
 
     @staticmethod
     def _visible_ids(scope: Scope, chunk_ids: list[str]) -> set[str]:

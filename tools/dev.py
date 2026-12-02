@@ -42,6 +42,7 @@ WORKERS = {
     "ing": [sys.executable, "-m", "ingestion.production", "worker"],
     "idx": [sys.executable, "-m", "ingestion.production", "indexer"],
     "rec": [sys.executable, "-m", "ingestion.production", "reconciler"],
+    "ret": [sys.executable, "-m", "ingestion.retention"],
 }
 
 
@@ -81,7 +82,7 @@ def main() -> int:
     env.setdefault("LMQA_API_INTERNAL_URL", "http://127.0.0.1:8000")
     procs = {
         "api": subprocess.Popen(
-            [sys.executable, "-m", "gateway"],
+            [sys.executable, "-m", "gateway_inprocess"],  # the in-process composition root (R-84)
             cwd=ROOT,
             env=env,
             stdout=subprocess.PIPE,

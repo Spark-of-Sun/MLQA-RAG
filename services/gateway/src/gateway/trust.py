@@ -1,8 +1,10 @@
 """Gateway trust components (blueprint 8.5, 8.6, 9, 15, G3.2 to G3.10).
 
-* `PrincipalCache` + `RevocationConsumer`: principals are resolved from `principal_v` and cached for at most 30 s;
-  a revocation message (Valkey `revocation:principal`, or the PostgreSQL `lmqa_revocation` NOTIFY as fallback)
-  drops the entry and cuts the user's open streams at once. SLO: p99 <= 2 s with pub/sub healthy, <= 5 s without.
+* `PrincipalCache` + `RevocationConsumer`: principals are resolved from `principal_v`; the in-process copy lives at
+  most 5 s (R-23.2). A revocation message (Valkey `revocation:principal`, and the PostgreSQL `lmqa_revocation`
+  NOTIFY on a direct connection as fallback) drops the entry and cuts the user's open streams at once. Every open
+  stream's principal version is also polled every `STREAM_POLL_INTERVAL` s, so a stream is cut within 15 s even
+  with both channels down (R-23.6). SLO: p99 <= 2 s with pub/sub healthy, <= 5 s without (R-23.5).
 * Rate limits, quotas and idempotency keys live in `gateway.limits` (Valkey, fail closed; task 7.10).
 * `step_up_decision` + `step_up_challenge`: per-role step-up (R-2.5, R-24) from the verified token's `auth_time`
   and auth strength, and the RFC 9470 response when authentication is too old or too weak.
@@ -18,6 +20,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+import psycopg
 import valkey
 from fastapi.responses import JSONResponse
 
@@ -35,7 +38,10 @@ from lmqa_models.settings import ConfigError
 log = logging.getLogger("gateway.trust")
 REVOCATION_CHANNEL = "revocation:principal"
 SIGNER_REVOCATION_CHANNEL = "revocation:signer"
-PRINCIPAL_TTL = 30.0
+# NOTIFY from the principal_version_bump trigger (db/policies/11_access.sql)
+PG_REVOCATION_CHANNEL = "lmqa_revocation"
+PRINCIPAL_TTL = 5.0  # the in-process copy (R-23.2); the shared Valkey entry expires within 30 s
+STREAM_POLL_INTERVAL = 10.0  # poll + one database round trip stays under the 15 s fallback (R-23.6)
 
 
 # --- principals and revocation --------------------------------------------------------------------------------
@@ -77,6 +83,11 @@ class PrincipalCache:
 
         return done
 
+    def stream_users(self) -> list[str]:
+        """Users with at least one open stream (the status poll's work list)."""
+        with self._lock:
+            return [u for u, cancels in self._stream_cancels.items() if cancels]
+
     def revoke(self, user_id: str) -> int:
         """Drop cached principals of `user_id` (keyed by sub, so scan values) and cancel its open streams."""
         with self._lock:
@@ -91,39 +102,95 @@ class PrincipalCache:
 
 
 class RevocationConsumer:
-    """Subscribes to Valkey; falls back to PostgreSQL LISTEN when Valkey is unreachable."""
+    """Subscribes to Valkey and LISTENs on PostgreSQL (each channel covers the other's outage), and polls the
+    principal version of every user with an open stream (the fallback when both channels are down, R-23.6)."""
 
-    def __init__(
+    def __init__(  # noqa: PLR0913 - each input is one revocation path
         self,
         cache: PrincipalCache,
         *,
         valkey_factory: Callable[[], valkey.Valkey] | None,
-        pg_listen: Callable[[Callable[[str], None]], None] | None = None,
+        pg_connect: Callable[[], psycopg.Connection[Any]] | None = None,
         on_signer_revoked: Callable[[str], None] | None = None,
+        current_pv: Callable[[str], int | None] | None = None,
+        poll_interval: float = STREAM_POLL_INTERVAL,
     ) -> None:
         self._cache = cache
         self._valkey = valkey_factory
-        self._pg_listen = pg_listen
+        self._pg_connect = pg_connect
         self._on_signer = on_signer_revoked
+        self._current_pv = current_pv
+        self._poll_interval = poll_interval
+        # user_id -> principal_version when the user's first open stream registered
+        self._baseline: dict[str, int | None] = {}
+        self._lock = threading.Lock()
         self._stop = threading.Event()
         self.received = 0
 
     def handle(self, message: str) -> None:
         user_id = message.split(":", 1)[0]
         self.received += 1
+        with self._lock:
+            self._baseline.pop(user_id, None)
         n = self._cache.revoke(user_id)
         log.info("revocation applied (streams cut: %d)", n)
+
+    def register_stream(self, user_id: str, cancel: Callable[[], None]) -> Callable[[], None]:
+        """`PrincipalCache.register_stream`, recording the user's principal version for the status poll. A
+        database failure here cancels the stream at once (R-34.5: no request runs without PostgreSQL)."""
+        done = self._cache.register_stream(user_id, cancel)
+        if self._current_pv is None:
+            return done
+        try:
+            pv = self._current_pv(user_id)
+        except Exception:
+            log.warning("principal version unreadable at stream start: stream cut (fail closed)")
+            cancel()
+            return done
+        with self._lock:
+            self._baseline.setdefault(user_id, pv)
+        return done
+
+    def poll_once(self) -> int:
+        """Cut the streams of every user whose principal version changed (or is unreadable) since they opened."""
+        if self._current_pv is None:
+            return 0
+        cut = 0
+        live = set(self._cache.stream_users())
+        with self._lock:
+            for gone in set(self._baseline) - live:
+                del self._baseline[gone]
+            baseline = {u: self._baseline.get(u) for u in live}
+        for user_id, pv in baseline.items():
+            try:
+                changed = self._current_pv(user_id) != pv
+            except Exception:  # fail closed: a principal that cannot be checked is not served
+                changed = True
+            if changed:
+                with self._lock:
+                    self._baseline.pop(user_id, None)
+                cut += self._cache.revoke(user_id)
+        if cut:
+            log.info("revocation applied by status poll (streams cut: %d)", cut)
+        return cut
 
     def start(self) -> None:
         if self._valkey:
             threading.Thread(target=self._run_valkey, name="revocation-valkey", daemon=True).start()
-        if self._pg_listen:
-            threading.Thread(
-                target=self._pg_listen, args=(self.handle,), name="revocation-pg", daemon=True
-            ).start()
+        if self._pg_connect:
+            threading.Thread(target=self._run_pg, name="revocation-pg", daemon=True).start()
+        if self._current_pv:
+            threading.Thread(target=self._run_poll, name="revocation-poll", daemon=True).start()
 
     def stop(self) -> None:
         self._stop.set()
+
+    def _run_poll(self) -> None:
+        while not self._stop.wait(self._poll_interval):
+            try:
+                self.poll_once()
+            except Exception:
+                log.exception("revocation status poll failed")
 
     def _run_valkey(self) -> None:
         assert self._valkey is not None
@@ -150,6 +217,19 @@ class RevocationConsumer:
                         self.handle(data)
             except valkey.exceptions.ConnectionError, valkey.exceptions.TimeoutError, OSError:
                 time.sleep(1.0)  # the PostgreSQL listener keeps working meanwhile
+
+    def _run_pg(self) -> None:
+        """LISTEN on a direct (autocommit) connection: the transaction pooler cannot hold a LISTEN."""
+        assert self._pg_connect is not None
+        while not self._stop.is_set():
+            try:
+                with self._pg_connect() as conn:
+                    conn.execute("LISTEN lmqa_revocation")  # PG_REVOCATION_CHANNEL
+                    while not self._stop.is_set():
+                        for note in conn.notifies(timeout=1.0):
+                            self.handle(note.payload)
+            except psycopg.Error, OSError:
+                time.sleep(1.0)  # Valkey and the status poll keep working meanwhile
 
 
 # --- step-up (RFC 9470) ---------------------------------------------------------------------------------------

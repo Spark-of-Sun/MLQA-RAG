@@ -3,9 +3,11 @@ name = "retrieval"
 version = "0.1.0"
 description = "Retrieval service: scoped hybrid search, token budget, retrieval ledger (blueprint 11.3, 9.4)."
 requires-python = ">=3.14"
-dependencies = ["lmqa-models", "lmqa-db", "lmqa-vectorstore", "fastembed>=0.9"]
+dependencies = ["lmqa-models", "lmqa-db", "lmqa-vectorstore", "fastembed>=0.9", "lmqa-auth", "fastapi>=0.165",
+                "uvicorn[standard]>=0.54"]
 
 [tool.uv.sources]
+lmqa-auth = { workspace = true }
 lmqa-models = { workspace = true }
 lmqa-db = { workspace = true }
 lmqa-vectorstore = { workspace = true }

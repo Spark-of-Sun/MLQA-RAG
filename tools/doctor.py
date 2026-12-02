@@ -16,6 +16,7 @@ from generation.llm_client import LLMClient, LLMError
 from generation.prompts import PromptRegistryError, load_prompts
 from generation.rerank import LLMReranker
 from lmqa_db import connect_role as connect
+from lmqa_models.catalog import production_violations
 from lmqa_models.envfile import merged_env
 from lmqa_models.quota import rotate
 from lmqa_models.settings import EMBEDDING_DIM, LLM_RERANK, Settings, load_settings
@@ -537,9 +538,29 @@ def check_external(env: dict[str, str]) -> None:
         report(OK if env.get(key) else FAIL, key, "set" if env.get(key) else f"missing ({what})")
 
 
+def check_production_policy(env: dict[str, str]) -> None:
+    """R-99 (task 21.5): production policy minimums (lmqa_models.catalog), by setting name only. A failure with
+    APP_ENV=production (the gateway refuses to start); a warning otherwise."""
+    print("\nProduction policy minimums (lmqa_models.catalog)")
+    production = (env.get("APP_ENV") or "local").strip().lower() == "production"
+    problems = production_violations(env)
+    for problem in problems:
+        name, _, rule = problem.partition(": ")
+        report(FAIL if production else WARN, name, rule)
+    if not problems:
+        report(OK, "production policy", "every minimum is met")
+    elif not production:
+        report(
+            WARN,
+            "production policy",
+            f"{len(problems)} setting(s) would be refused with APP_ENV=production",
+        )
+
+
 def main() -> int:
     env = merged_env()
     check_settings(env)
+    check_production_policy(env)
     check_database()
     check_infrastructure()
     check_compatibility()

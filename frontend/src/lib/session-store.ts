@@ -14,9 +14,14 @@
 //   sess:<id>        encrypted session record
 //   sess:user:<sub>  set of session IDs for one Auth0 user ("sign out everywhere", back-channel logout)
 //   sess:sid:<sid>   session ID for one Auth0 session ID (back-channel logout by `sid`)
+//   sess:agent:<h>   coarse device label ("Firefox on Linux") for the session whose handle is <h> (task 23.3)
+//
+// The account page lists a user's sessions by handle (a one-way digest of the ID, `handleOf`) with created and
+// last-seen times and the device label, and ends one or all of them (R-20.4, R-81.5). No token, ID or raw
+// User-Agent leaves the BFF. A deleted ID finds nothing on its next request, so that request is not signed in.
 //
 // On by default. FEATURE_SERVER_SIDE_SESSIONS=off falls back to the SDK's encrypted cookie session (local only).
-import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes } from "node:crypto";
 
 import type { LogoutToken, SessionData, SessionDataStore } from "@auth0/nextjs-auth0/types";
 import Valkey from "iovalkey";
@@ -33,6 +38,54 @@ export const SESSION_MAX = { idle: SESSION_LIMITS.tenant.idle, absolute: SESSION
 
 /** Custom field on SessionData holding the tier, set at login from the gateway's role (see auth0.ts). */
 export const TIER_FIELD = "lmqa_tier";
+
+/**
+ * Custom field on SessionData holding the session's public handle (task 23.3): a one-way digest of the session ID,
+ * so the active-sessions list can name and end a session without ever showing the ID that the cookie carries.
+ */
+export const HANDLE_FIELD = "lmqa_handle";
+
+/** One session as the account page lists it (R-81.5): handle, times and a coarse device; never a token or the ID. */
+export interface SessionSummary {
+  handle: string;
+  createdAt: number;
+  lastSeen: number;
+  agent: string | null;
+}
+
+/** The public handle of a session ID: 128 bits of SHA-256 in base64url. */
+export function handleOf(id: string): string {
+  return createHash("sha256").update(`lmqa-session-handle:${id}`).digest().subarray(0, 16).toString("base64url");
+}
+
+/** A coarse device label ("Firefox on Linux") from a User-Agent header; never the raw header. */
+export function coarseAgent(userAgent: string | null | undefined): string | null {
+  const ua = userAgent ?? "";
+  if (!ua) return null;
+  const browser = /Edg\//.test(ua)
+    ? "Edge"
+    : /OPR\//.test(ua)
+      ? "Opera"
+      : /Firefox\//.test(ua)
+        ? "Firefox"
+        : /Chrome\//.test(ua)
+          ? "Chrome"
+          : /Safari\//.test(ua)
+            ? "Safari"
+            : "Browser";
+  const os = /iPhone|iPad|iPod/.test(ua)
+    ? "iOS"
+    : /Android/.test(ua)
+      ? "Android"
+      : /Mac OS X|Macintosh/.test(ua)
+        ? "macOS"
+        : /Windows/.test(ua)
+          ? "Windows"
+          : /Linux|X11/.test(ua)
+            ? "Linux"
+            : "another system";
+  return `${browser} on ${os}`;
+}
 
 const PREFIX = "sess:";
 const VERSION = "v1";
@@ -105,6 +158,11 @@ export class ValkeySessionStore implements SessionDataStore {
   ) {}
 
   async get(id: string): Promise<SessionData | null> {
+    return (await this.record(id))?.session ?? null;
+  }
+
+  /** The live record for `id`, or null (an expired or unreadable record is deleted). */
+  private async record(id: string): Promise<StoredRecord | null> {
     const raw = await this.client.get(PREFIX + id);
     if (!raw) return null;
     const plain = this.cipher.decrypt(raw, id);
@@ -113,7 +171,7 @@ export class ValkeySessionStore implements SessionDataStore {
       await this.delete(id);
       return null;
     }
-    return record.session;
+    return record;
   }
 
   async set(id: string, session: SessionData): Promise<void> {
@@ -130,6 +188,7 @@ export class ValkeySessionStore implements SessionDataStore {
     const plain = raw ? this.cipher.decrypt(raw, id) : null;
     const session = plain ? (JSON.parse(plain) as StoredRecord).session : null;
     await this.client.del(PREFIX + id);
+    await this.client.del(agentKey(handleOf(id)));
     if (session?.user.sub) await this.client.srem(userKey(session.user.sub), id);
     if (session?.internal.sid) await this.client.del(PREFIX + "sid:" + session.internal.sid);
   }
@@ -152,8 +211,48 @@ export class ValkeySessionStore implements SessionDataStore {
     return ids.length;
   }
 
-  private async write(id: string, session: SessionData, onlyIfExists: boolean): Promise<boolean> {
+  /** The user's live sessions, newest first (task 23.3, R-81.5). Expired IDs are dropped from the index. */
+  async listUser(sub: string): Promise<SessionSummary[]> {
+    const out: SessionSummary[] = [];
+    for (const id of await this.client.smembers(userKey(sub))) {
+      const record = await this.record(id);
+      if (!record) {
+        await this.client.srem(userKey(sub), id);
+        continue;
+      }
+      if (record.session.user.sub !== sub) continue;
+      const handle = handleOf(id);
+      out.push({
+        handle,
+        createdAt: record.session.internal.createdAt,
+        lastSeen: record.lastActive,
+        agent: await this.client.get(agentKey(handle)),
+      });
+    }
+    return out.sort((a, b) => b.lastSeen - a.lastSeen);
+  }
+
+  /** End one of the user's sessions by its handle; false when the user has no such session (R-20.4). */
+  async deleteHandle(sub: string, handle: string): Promise<boolean> {
+    for (const id of await this.client.smembers(userKey(sub))) {
+      if (handleOf(id) === handle) {
+        await this.delete(id);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** Record a session's coarse device label once (SET NX); it expires with the longest session. */
+  async noteAgent(handle: string, agent: string | null): Promise<void> {
+    if (!agent) return;
+    await this.client.set(agentKey(handle), agent, "EX", SESSION_MAX.absolute, "NX");
+  }
+
+  private async write(id: string, stored: SessionData, onlyIfExists: boolean): Promise<boolean> {
     const now = this.now();
+    // The handle rides in the record, so the account page can tell which listed session is the current one.
+    const session: SessionData = { ...stored, [HANDLE_FIELD]: handleOf(id) };
     const ttl = secondsLeft(session.internal.createdAt, now, tierOf(session), now);
     if (ttl <= 0) {
       await this.delete(id);
@@ -175,6 +274,10 @@ export class ValkeySessionStore implements SessionDataStore {
 
 function userKey(sub: string): string {
   return `${PREFIX}user:${sub}`;
+}
+
+function agentKey(handle: string): string {
+  return `${PREFIX}agent:${handle}`;
 }
 
 type Env = Readonly<Record<string, string | undefined>>;

@@ -28,6 +28,10 @@ GENERATORS = {
     "LMQA_DB_APP_PASSWORD": lambda: secrets.token_urlsafe(24),
     "CODE_PEPPER_V1": lambda: secrets.token_hex(32),
     "AUTH0_SESSION_SECRET": lambda: secrets.token_hex(32),
+    # Caller service credentials for the split deployables (lmqa_auth.service_app): the gateway (and ops, which
+    # calls identity) present these so a service knows which service is calling. Local stands in for mTLS (Q-02).
+    "SERVICE_CREDENTIAL_GATEWAY": lambda: secrets.token_urlsafe(32),
+    "SERVICE_CREDENTIAL_OPS": lambda: secrets.token_urlsafe(32),
     **{
         f"LMQA_DB_{role.upper()}_PASSWORD": (lambda: secrets.token_urlsafe(24))
         for role in DB_SERVICE_ROLES

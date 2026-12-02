@@ -175,6 +175,33 @@ def _checksum(data: bytes) -> str:
     return base64.b64encode(hashlib.sha256(data).digest()).decode()
 
 
+def s3_client(
+    *,
+    endpoint: str | None,
+    access_key: str | None,
+    secret_key: str | None,
+    region: str = "us-east-1",
+) -> Any:
+    """A boto3 S3 client that works the same against SeaweedFS (path-style, explicit endpoint) and S3 (endpoint
+    and keys None: the AWS SDK credential chain). Also used by the audit anchor store (`audit.anchor`)."""
+    import boto3
+
+    return boto3.client(  # pyright: ignore[reportUnknownMemberType]  # boto3-stubs overloads include services not installed
+        "s3",
+        endpoint_url=endpoint,
+        aws_access_key_id=access_key,
+        aws_secret_access_key=secret_key,
+        region_name=region,
+        config=Config(
+            signature_version="s3v4",
+            s3={"addressing_style": "path"},
+            request_checksum_calculation="when_required",
+            response_checksum_validation="when_required",
+            retries={"max_attempts": 3},
+        ),
+    )
+
+
 class S3ObjectStore:
     def __init__(  # noqa: PLR0913 - connection settings plus the key source
         self,
@@ -188,21 +215,8 @@ class S3ObjectStore:
         client: Any | None = None,
     ) -> None:
         if client is None:
-            import boto3
-
-            client = boto3.client(  # pyright: ignore[reportUnknownMemberType]  # boto3-stubs overloads include services not installed
-                "s3",
-                endpoint_url=endpoint,
-                aws_access_key_id=access_key,
-                aws_secret_access_key=secret_key,
-                region_name=region,
-                config=Config(
-                    signature_version="s3v4",
-                    s3={"addressing_style": "path"},
-                    request_checksum_calculation="when_required",
-                    response_checksum_validation="when_required",
-                    retries={"max_attempts": 3},
-                ),
+            client = s3_client(
+                endpoint=endpoint, access_key=access_key, secret_key=secret_key, region=region
             )
         self._s3: Any = client
         self._keys = keys

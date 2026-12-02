@@ -25,7 +25,7 @@ import yaml
 
 from audit.service import AuditService
 from gateway import frozen
-from gateway.app import create_app
+from gateway_inprocess.app import create_app
 from generation import GenerationService, Turn
 from generation.rerank import LLMReranker
 from ingestion.documents import upload_visibility
@@ -153,11 +153,18 @@ async def test_frozen_routes_answer_404_exactly_like_a_missing_route(flags: SetF
     ) as client:
         missing = await client.get("/v1/no-such-route")
         assert missing.status_code == 404
+        # With FRONTEND_VERBOSE_ERRORS on, `endpoint` and `request_id` are per request; every other field and the
+        # set of fields must match a missing route exactly.
+        per_request = {"endpoint", "request_id"}
+
+        def shape(body: dict[str, object]) -> tuple[set[str], dict[str, object]]:
+            return set(body), {k: v for k, v in body.items() if k not in per_request}
+
         for r in frozen_routes:
             resp = await client.request(r["method"], _concrete(r["path"]), json={})
-            assert (resp.status_code, resp.json()) == (404, missing.json()), r
+            assert (resp.status_code, shape(resp.json())) == (404, shape(missing.json())), r
         # A listed, unflagged route reaches authentication instead.
-        assert (await client.get("/v1/workspace/members")).status_code == 401
+        assert (await client.get("/v1/workspace/tenants")).status_code == 401
         flags(chats=True, profiles=True)
         assert (await client.get("/v1/conversations")).status_code == 401
         assert (await client.patch("/v1/profile", json={})).status_code == 401

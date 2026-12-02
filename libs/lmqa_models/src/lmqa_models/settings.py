@@ -228,6 +228,10 @@ class Settings:
     queries_per_minute: int = 20
     data_dir: Path = ROOT / "data"
 
+    # FRONTEND_VERBOSE_ERRORS: error bodies also carry status, code, endpoint and request_id (lmqa_models.errors).
+    # load_settings() defaults it on for APP_ENV=local, off otherwise, and forces it off for APP_ENV=production.
+    frontend_verbose_errors: bool = False
+
     def __repr__(self) -> str:  # never print secrets
         return (
             f"Settings(app_env={self.app_env!r}, db={self.db_host}:{self.db_port}/{self.db_name})"
@@ -617,6 +621,14 @@ def _on(env: dict[str, str], key: str, default: bool = True) -> bool:
     return default if not value else value not in {"off", "false", "0", "no"}
 
 
+def verbose_errors(env: dict[str, str]) -> bool:
+    """FRONTEND_VERBOSE_ERRORS: default on for APP_ENV=local, off otherwise; always off for APP_ENV=production."""
+    app_env = (env.get("APP_ENV") or "local").strip().lower()
+    if app_env == "production":
+        return False
+    return _on(env, "FRONTEND_VERBOSE_ERRORS", default=app_env == "local")
+
+
 def load_settings() -> Settings:
     env = merged_env()
     thinking = env.get("LLM_THINKING_LEVEL", "low").strip().lower()
@@ -754,4 +766,5 @@ def load_settings() -> Settings:
         upload_max_mb=_int(env, "UPLOAD_MAX_MB", 25),
         queries_per_minute=_int(env, "QUERIES_PER_MINUTE", 20),
         data_dir=Path(env.get("LMQA_DATA_DIR", str(ROOT / "data"))),
+        frontend_verbose_errors=verbose_errors(env),
     )

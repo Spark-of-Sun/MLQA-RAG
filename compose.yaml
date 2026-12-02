@@ -19,6 +19,7 @@ services:
     # PostgreSQL 18 with pgvector (MVP deviation 2: vectors stay under RLS until the Qdrant cut-over).
     image: pgvector/pgvector:pg18@sha256:38681dc6eaf55308e2a4c6de392d131652dcfac70e1263e35cd9b5ea3fe39782
     container_name: lmqa-postgres
+    networks: [default, stores]
     environment:
       POSTGRES_PASSWORD: ${LMQA_DB_SUPERUSER_PASSWORD:?run make setup first}
       POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256
@@ -37,6 +38,7 @@ services:
     <<: *hardening
     image: edoburu/pgbouncer:latest@sha256:8638aa563607256d3c7440437534195f1066a92b68015d89ae9d6b935b444a6d
     container_name: lmqa-pgbouncer
+    networks: [default, stores]
     entrypoint: ["pgbouncer", "/etc/pgbouncer/pgbouncer.ini"]
     ports:
       - "127.0.0.1:${PGBOUNCER_PORT:-6432}:6432"
@@ -56,6 +58,7 @@ services:
     <<: *hardening
     image: valkey/valkey:9@sha256:1c2b25b09f354c66fe994733acdf12fcfd4bdf6f3bd92b88a93a70378d884056
     container_name: lmqa-valkey
+    networks: [default, stores]
     # ACL users per service (Appendix C VALKEY_USER_<SERVICE>); the default user is disabled. No persistence: the
     # cache, limits and pub/sub are rebuilt from PostgreSQL.
     command:
@@ -85,6 +88,7 @@ services:
     <<: *hardening
     image: qdrant/qdrant:v1.20.0@sha256:9bfc89f9914fc14876a88c05270685921a55b8877b254a98bcc1cc2f0a424cd2
     container_name: lmqa-qdrant
+    networks: [default, stores]
     environment:
       QDRANT__SERVICE__API_KEY: ${QDRANT_KEY_RW:?run make setup first}
       QDRANT__SERVICE__READ_ONLY_API_KEY: ${QDRANT_KEY_RO:?run make setup first}
@@ -105,6 +109,7 @@ services:
     <<: *hardening
     image: chrislusf/seaweedfs:latest@sha256:4b42c212543a0acd4c0e675215ecdcaf62a186ef98def76c7e12701871222d15
     container_name: lmqa-seaweedfs
+    networks: [default, stores]
     command:
       - server
       - -dir=/data
@@ -133,6 +138,7 @@ services:
     # with OPENBAO_UNSEAL_KEY and creates the OPENBAO_TOKEN token on first start. Local and CI only.
     image: openbao/openbao:2.7.2@sha256:5046911075e137e154ce49ab051502f4ec7cf367d484ae4a4dce665d9b90561f
     container_name: lmqa-openbao
+    networks: [default, stores]
     command: ["bao", "server", "-config=/openbao/config/lmqa.hcl"]
     environment:
       OPENBAO_TOKEN: ${OPENBAO_TOKEN:?run make setup first}
@@ -156,6 +162,7 @@ services:
     profiles: [scan]
     image: clamav/clamav:stable@sha256:12177441d1b40cef3c47b44c4090d59d4babc4c67bedd5af0fa315e603aa6dd8
     container_name: lmqa-clamav
+    networks: [default, stores]
     ports:
       - "127.0.0.1:${CLAMAV_PORT:-3310}:3310"
     volumes:
@@ -179,3 +186,10 @@ volumes:
   seaweed:
   clamav:
   openbao:
+
+# The stores network carries the local data stores; it publishes no host ports outside local (design Architecture,
+# Q-02). The edge/control/data/ops plane networks are declared in compose.services.yaml with the split deployables,
+# so the default `make up` stack creates only `default` and `stores`.
+networks:
+  default:
+  stores:

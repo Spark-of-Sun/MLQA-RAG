@@ -10,12 +10,19 @@ The ritual for an organization (12.7), at least 60 days from request to irrevers
   R6 provider window over: keys gone; vectors, objects and the Auth0 Organization deleted; `destroyed`
   R7 destruction record and tombstone
 
+R6 and R7 run on the clock (`Lifecycle.finalize`, task 19.7): KeyGuard's `finalize_org_keys` confirms the window
+recorded when it scheduled the keys has ended and the provider no longer holds them; the destruction record (the
+key-stage approvers with their roles, authenticators and step-up times, and the key references) is hashed into the
+`org.destroyed` control-chain event and written to the tombstone ledger. `ingestion.retention` purges vectors and
+objects; this module deletes the Auth0 Organization.
+
 Restoring is easy at every step before R6: cancel the deletion, re-enable the key, release (one person plus a
 custodian). Retention and legal hold are checked at every step; a hold stops the clock.
 """
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable
 from contextlib import AbstractContextManager
 from datetime import UTC, datetime, timedelta
@@ -23,12 +30,19 @@ from typing import Any
 
 import lmqa_audit
 from identity.lifecycle import freeze_workspace_cascade
-from lmqa_keys.keyguard import KeyGuardRefusal, authorize_destruction, schedule_destruction
+from lmqa_keys.keyguard import (
+    KeyGuardRefusal,
+    destroy_org_keys,
+    destroy_workspace_keys,
+    destruction_record,
+    finalize_org_keys,
+)
 from lmqa_keys.keyring import KeyRing
 from lmqa_keys.providers import KeyProvider
 from lmqa_models.policy import Policy
 
 ConnFactory = Callable[[], AbstractContextManager[Any]]
+log = logging.getLogger("identity.destruction")
 
 
 def org_delete_effect(conn: Any, request: dict[str, Any]) -> None:
@@ -64,33 +78,18 @@ def org_delete_effect(conn: Any, request: dict[str, Any]) -> None:
 def workspace_destroy_effect_factory(keyring: KeyRing) -> Callable[[Any, dict[str, Any]], None]:
     def effect(conn: Any, request: dict[str, Any]) -> None:
         ws = request["target_id"]
-        row = conn.execute(
-            "select w.status, w.legal_hold, o.legal_hold as org_hold, w.org_id from workspaces w"
-            " join organizations o on o.id = w.org_id where w.id = %s",
-            [ws],
-        ).fetchone()
-        if not row or row["status"] != "sealed":
-            raise KeyGuardRefusal("workspace must be sealed")
-        if row["legal_hold"] or row["org_hold"]:
-            raise KeyGuardRefusal("legal hold")
-        open_retention = conn.execute(
-            "select 1 from documents where workspace_id = %s and retention_until > now() limit 1",
-            [ws],
-        ).fetchone()
-        if open_retention:
-            raise KeyGuardRefusal("retention has not ended")
-        conn.execute(
-            "update workspace_keys set wrapped_key = '\\x00'::bytea, escrow_wrapped = null,"
-            " state = 'destroyed' where workspace_id = %s",
-            [ws],
-        )
+        # KeyGuard checks sealed, legal hold, retention, the wait and the approver set (R-54.4); the request is
+        # still `executable` while its effect runs.
+        approvals = destroy_workspace_keys(conn, ws, request["id"])
+        row = conn.execute("select org_id from workspaces where id = %s", [ws]).fetchone()
         conn.execute(
             "update workspaces set status = 'destroyed', state_changed_at = now() where id = %s",
             [ws],
         )
+        # Tombstone ledger (R-58.4): identity records it through the guarded definer (db/policies/45_retention.sql).
         conn.execute(
-            "insert into deletion_tombstones (org_id, workspace_id, scope, target_id) values (%s, %s, 'workspace', %s)",
-            [row["org_id"], ws, ws],
+            "select app_tombstone_record('workspace', %s, %s, '{}'::text[], %s::uuid[])",
+            [row["org_id"], ws, [a.approver_id for a in approvals]],
         )
         keyring.forget(ws)
         lmqa_audit.append(
@@ -101,6 +100,31 @@ def workspace_destroy_effect_factory(keyring: KeyRing) -> Callable[[Any, dict[st
             target_type="workspace",
             target_id=ws,
             payload={"request": str(request["id"])},
+        )
+
+    return effect
+
+
+def org_key_destroy_effect_factory(
+    provider: KeyProvider, *, drill: bool = False
+) -> Callable[[Any, dict[str, Any]], None]:
+    """R4 key stage (`org_key_destroy`, `platform_destroy`): KeyGuard lifts deletion protection and schedules the
+    replica, the CMK and the escrow key with the provider's maximum window."""
+
+    def effect(conn: Any, request: dict[str, Any]) -> None:
+        org = request["org_id"]
+        plan = destroy_org_keys(conn, provider, org, request["id"], drill=drill)
+        lmqa_audit.append(
+            conn,
+            org_id=org,
+            action="org.keys_scheduled",
+            target_type="organization",
+            target_id=org,
+            payload={
+                "request": str(request["id"]),
+                "keys": len(plan.key_refs),
+                "window_days": plan.window_days,
+            },
         )
 
     return effect
@@ -135,19 +159,33 @@ def workspace_unseal_effect_factory(keyring: KeyRing, escrow: tuple[KeyProvider,
 
 
 class Lifecycle:
-    """The clock: sealing after inactivity windows, the deletion grace, and retention (run every few minutes)."""
+    """The clock: sealing after inactivity windows, the deletion grace, retention, and the end of the ritual (R6, R7),
+    run every few minutes by identity.worker."""
 
     def __init__(
-        self, conn: ConnFactory, policy: Policy, keyring: KeyRing, provider: KeyProvider
+        self,
+        conn: ConnFactory,
+        policy: Policy,
+        keyring: KeyRing,
+        provider: KeyProvider,
+        auth0: Any | None = None,
     ) -> None:
         self._conn = conn
         self._policy = policy
         self._keyring = keyring
         self._provider = provider
+        self._auth0 = auth0
 
     def tick(self, now: datetime | None = None) -> dict[str, int]:
         now = now or datetime.now(UTC)
-        out = {"sealed_workspaces": 0, "sealed_orgs": 0, "retention_due": 0}
+        out = {
+            "sealed_workspaces": 0,
+            "sealed_orgs": 0,
+            "retention_due": 0,
+            "audit_months_shredded": 0,
+            "orgs_destroyed": 0,
+            "auth0_orgs_deleted": 0,
+        }
         with self._conn() as conn:
             # 7.8: a frozen workspace with no successor for 30 days is sealed.
             for ws in conn.execute(
@@ -203,16 +241,108 @@ class Lifecycle:
                 " and lifecycle not in ('deleting', 'deleted')",
                 [now],
             ).fetchone()["n"]
+            # R-61.6: audit payload keys past the organization's retention are shredded with a tombstone each; the
+            # metadata chain stays verifiable. Document content is shredded by ingestion.retention.
+            out["audit_months_shredded"] = int(
+                conn.execute("select app_audit_retention_shred(500) as n").fetchone()["n"] or 0
+            )
+        out["orgs_destroyed"] = len(self.finalize(now))
+        out["auth0_orgs_deleted"] = self.delete_auth0_organizations()
         return out
+
+    def finalize(self, now: datetime | None = None) -> list[str]:
+        """R6 and R7 (12.7, R-56.5): for each sealed organization whose key stage was executed and whose recorded
+        provider window has ended, KeyGuard confirms the keys are gone (`finalize_org_keys`), the sealed workspaces
+        and the organization become `destroyed`, and the destruction record goes to the tombstone ledger and the
+        control chain. The ingestion purge then removes vectors and objects (`ingestion.retention`), and the
+        Auth0 Organization is deleted (`delete_auth0_organizations`). One organization per transaction; a refusal
+        leaves it sealed and is retried on the next tick."""
+        now = now or datetime.now(UTC)
+        done: list[str] = []
+        with self._conn() as conn:
+            due = conn.execute(
+                "select distinct on (o.id) o.id as org_id, r.id as request_id from organizations o"
+                " join governance_requests r on r.org_id = o.id and r.state = 'executed'"
+                " and r.kind in ('org_key_destroy', 'platform_destroy')"
+                " where o.status = 'sealed' and not o.legal_hold and exists (select 1 from org_keys k"
+                " where k.org_id = o.id and k.state = 'pending_deletion' and k.deletion_scheduled_at"
+                " + make_interval(days => coalesce(k.deletion_window_days, 30)) <= %s)"
+                " order by o.id, r.executed_at desc",
+                [now],
+            ).fetchall()
+        for row in due:
+            org, request = str(row["org_id"]), str(row["request_id"])
+            try:
+                with self._conn() as conn:
+                    self._destroy(conn, org, request, now)
+                done.append(org)
+            except KeyGuardRefusal as exc:
+                log.warning("organization %s not destroyed yet: %s", org, exc)
+        return done
+
+    def _destroy(self, conn: Any, org: str, request: str, now: datetime) -> None:
+        plan = finalize_org_keys(conn, self._provider, org, request, now=now)
+        conn.execute(
+            "update workspaces set status = 'destroyed', state_changed_at = now()"
+            " where org_id = %s and status = 'sealed'",
+            [org],
+        )
+        conn.execute(
+            "update organizations set status = 'destroyed', state_changed_at = now() where id = %s"
+            " and status = 'sealed'",
+            [org],
+        )
+        record = destruction_record(plan, now)
+        conn.execute(
+            "select app_tombstone_record('organization', %s, %s, %s::text[], %s::uuid[])",
+            [org, org, plan.key_refs, [a.approver_id for a in plan.approvals]],
+        )
+        lmqa_audit.append(
+            conn,
+            org_id=org,
+            action="org.destroyed",
+            target_type="organization",
+            target_id=org,
+            severity="critical",
+            payload={
+                "request": request,
+                "keys": len(plan.key_refs),
+                "window_days": plan.window_days,
+                "approver_roles": sorted(a.approver_role for a in plan.approvals),
+                "record_sha256": record["sha256"],
+            },
+        )
+
+    def delete_auth0_organizations(self) -> int:
+        """R6: delete the Auth0 Organization of every destroyed organization (idempotent: 404 counts as done)."""
+        if self._auth0 is None:
+            return 0
+        n = 0
+        with self._conn() as conn:
+            rows = conn.execute(
+                "select id, auth0_org_id from organizations where status = 'destroyed' and auth0_org_id is not null"
+            ).fetchall()
+        for row in rows:
+            try:
+                self._auth0.delete_organization(str(row["auth0_org_id"]))
+            except Exception as exc:
+                log.warning(
+                    "auth0 organization of %s not deleted yet (%s)", row["id"], type(exc).__name__
+                )
+                continue
+            with self._conn() as conn:
+                conn.execute(
+                    "update organizations set auth0_org_id = null where id = %s and status = 'destroyed'",
+                    [row["id"]],
+                )
+            n += 1
+        return n
 
     def schedule_key_stage(self, org_id: str, request_id: str, *, drill: bool = False) -> list[str]:
         """R4 key stage: KeyGuard checks every condition, then schedules with the policy window."""
         with self._conn() as conn:
-            plan = authorize_destruction(conn, org_id, request_id)
-            refs = schedule_destruction(self._provider, plan, drill=drill)
-            conn.execute(
-                "update org_keys set state = 'pending_deletion' where org_id = %s", [org_id]
-            )
+            plan = destroy_org_keys(conn, self._provider, org_id, request_id, drill=drill)
+            refs = plan.key_refs
             lmqa_audit.append(
                 conn,
                 org_id=org_id,
@@ -234,7 +364,11 @@ class Lifecycle:
                     if ref:
                         self._provider.cancel_deletion(ref)
                         self._provider.enable(ref)
-            conn.execute("update org_keys set state = 'enabled' where org_id = %s", [org_id])
+            conn.execute(
+                "update org_keys set state = 'enabled', deletion_protection = true, deletion_scheduled_at = null,"
+                " deletion_window_days = null where org_id = %s and state <> 'destroyed'",
+                [org_id],
+            )
             conn.execute(
                 "update organizations set status = 'frozen', state_changed_at = now() where id = %s"
                 " and status = 'sealed'",

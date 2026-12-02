@@ -158,14 +158,18 @@ def test_matrix_policy_is_300_seconds_and_phishing_resistant_for_privileged_role
     ("method", "path", "action"),
     [
         ("POST", "/v1/org/code", None),
+        ("POST", "/v1/org/code/rotate", None),
         ("POST", "/v1/workspace/code", None),
+        ("POST", "/v1/workspace/code/rotate", None),
         ("POST", "/v1/org/admins/{membership_id}/{action}", "approve"),
         ("POST", "/v1/org/admins/{membership_id}/{action}", "suspend"),
         ("POST", "/v1/org/admins/{membership_id}/{action}", "reactivate"),
-        ("POST", "/v1/workspace/members/{membership_id}/{action}", "suspend"),
-        ("POST", "/v1/governance", None),
-        ("POST", "/v1/governance/{request_id}/{action}", "approve"),
-        ("POST", "/v1/break-glass", None),
+        ("DELETE", "/v1/org/admins/{membership_id}", None),
+        ("POST", "/v1/workspace/tenants/{membership_id}/{action}", "suspend"),
+        ("DELETE", "/v1/workspace/tenants/{membership_id}", None),
+        ("POST", "/v1/governance-requests", None),
+        ("POST", "/v1/governance-requests/{request_id}/{action}", "approve"),
+        ("POST", "/v1/workspace/break-glass", None),
     ],
 )
 def test_dev29_routes_require_step_up(method: str, path: str, action: str | None) -> None:
@@ -175,7 +179,7 @@ def test_dev29_routes_require_step_up(method: str, path: str, action: str | None
 def test_rejecting_a_request_and_reads_do_not_step_up() -> None:
     rules = route_rules()
     assert not rules[("POST", "/v1/org/admins/{membership_id}/{action}")].requires_step_up("reject")
-    assert not rules[("POST", "/v1/workspace/members/{membership_id}/{action}")].requires_step_up(
+    assert not rules[("POST", "/v1/workspace/tenants/{membership_id}/{action}")].requires_step_up(
         "approve"
     )
     assert not any(rule.requires_step_up() for (m, _), rule in rules.items() if m == "GET")
@@ -187,7 +191,10 @@ def test_step_up_actions_exist_in_the_state_machines() -> None:
     )["machines"]
     by_path = {
         "/v1/org/admins/{membership_id}/{action}": "admin_membership",
-        "/v1/workspace/members/{membership_id}/{action}": "tenant_membership",
+        "/v1/workspace/tenants/{membership_id}/{action}": "tenant_membership",
+        # Task 23.6: operator access requests are ops.operator_access_grants rows (`access_session`).
+        "/v1/workspace/operator-access-requests/{request_id}/{action}": "access_session",
+        "/v1/org/operator-access-requests/{request_id}/{action}": "access_session",
     }
     for (_, path), rule in route_rules().items():
         if rule.step_up_actions:

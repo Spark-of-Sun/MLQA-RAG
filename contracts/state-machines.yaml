@@ -211,6 +211,8 @@ machines:
       cancel_approved:   { from: approved,   to: cancelled, actors: [initiator] }
       cancel_waiting:    { from: waiting,    to: cancelled, actors: [initiator] }
       cancel_executable: { from: executable, to: cancelled, actors: [initiator] }
+      # owner_recovery: any admin or the co-owner can veto during the 72-hour wait (R-69.2)
+      veto_waiting:      { from: waiting,    to: rejected,  actors: [super_admin, admin], guards: [step_up_passkey] }
   access_session:
     bind: [access_exceptions.state, break_glass_sessions.state, ops.operator_access_grants.state]
     states: [requested, approved, denied, active, expired, revoked, reviewed]

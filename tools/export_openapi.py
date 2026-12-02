@@ -11,14 +11,14 @@ import argparse
 import json
 import sys
 
-from gateway.app import create_app
+from gateway_inprocess.app import create_app
 from lmqa_models.envfile import ROOT
 
 OUT = ROOT / "contracts" / "openapi" / "gateway.json"
 
 
 def export() -> str:
-    spec = create_app(resume_jobs=False).openapi()
+    spec = create_app(resume_jobs=False, check_openapi=False).openapi()
     return json.dumps(spec, indent=2, sort_keys=True) + "\n"
 
 

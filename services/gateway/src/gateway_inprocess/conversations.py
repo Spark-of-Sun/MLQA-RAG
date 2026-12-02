@@ -10,7 +10,7 @@ from __future__ import annotations
 from typing import Any
 
 import lmqa_audit
-from gateway.query_flow import QUERY_COLUMNS, QueryFlow, open_conversation
+from gateway_inprocess.query_flow import QUERY_COLUMNS, QueryFlow, open_conversation
 from lmqa_db import Database
 from lmqa_keys import Field
 from lmqa_models.errors import BadRequest, NotFound

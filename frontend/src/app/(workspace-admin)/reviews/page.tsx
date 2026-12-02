@@ -1,9 +1,6 @@
-import type { Metadata } from "next";
+import { permanentRedirect } from "next/navigation";
 
-import { Reviews } from "@/components/manage/reviews";
-
-export const metadata: Metadata = { title: "Review queue" };
-
-export default function ReviewsPage() {
-  return <Reviews />;
+// Old address of the review queue; the §17.1 route is /review.
+export default function ReviewsRedirect() {
+  permanentRedirect("/review");
 }

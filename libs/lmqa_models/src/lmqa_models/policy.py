@@ -24,6 +24,9 @@ class Policy:
     org_delete_grace: int = 30 * DAY
     owner_recovery_wait: int = 72 * HOUR
     co_owner_set_wait: int = 72 * HOUR
+    # key stage after the org_delete grace: the provider window (30 days) is the wait, so the total is >= 60 days
+    org_key_destroy_wait: int = 0
+    platform_destroy_wait: int = 30 * DAY
     approval_expiry: int = 72 * HOUR
     kms_deletion_window_days: int = 30
     # authentication and sessions
@@ -57,6 +60,8 @@ class Policy:
             "org_delete": self.org_delete_grace,
             "owner_recovery": self.owner_recovery_wait,
             "co_owner_set": self.co_owner_set_wait,
+            "org_key_destroy": self.org_key_destroy_wait,
+            "platform_destroy": self.platform_destroy_wait,
         }[kind]
 
 
@@ -69,6 +74,7 @@ MINIMUMS: tuple[tuple[str, str, int], ...] = (
     ("workspace_destroy_wait", ">=", 30 * DAY),
     ("org_delete_grace", ">=", 30 * DAY),
     ("owner_recovery_wait", ">=", 72 * HOUR),
+    ("platform_destroy_wait", ">=", 30 * DAY),
     ("approval_expiry", "<=", 72 * HOUR),
     ("kms_deletion_window_days", "==", 30),
     ("step_up_max_age", "<=", 300),

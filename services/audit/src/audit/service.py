@@ -12,20 +12,32 @@ applies to search, so the filter cannot be used to probe the names of private do
 
 Categories group actions per role; filters (category, action, person, dates, free text) are applied in SQL so
 pagination stays correct.
+
+Read scopes (blueprint 13.5, R-62.2 to R-62.4, task 19.5) also govern the sealed payloads (`audit_payloads`, opened
+only here with the workspace-month audit private key) and aggregates:
+  super_admin  never payloads; workspace (tenant) activity only as counts per workspace and category
+  admin        payloads of every event in their workspace
+  tenant       payloads of their own actions only
 """
 
 from __future__ import annotations
 
 import uuid
 from datetime import datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import lmqa_audit
 from lmqa_db import Database
-from lmqa_keys import FieldCipher, field_cipher_from_settings
+from lmqa_keys import FieldCipher, field_cipher_from_settings, provider_from_settings
 from lmqa_models.contracts import feature_enabled
-from lmqa_models.errors import BadRequest
+from lmqa_models.errors import BadRequest, Forbidden, NotFound
 from lmqa_models.principal import Principal
+
+if TYPE_CHECKING:
+    from audit.anchor import PayloadReader
+
+# Which sealed payloads each role may open (13.5); a role missing here sees none.
+PAYLOAD_SCOPES: dict[str, str] = {"admin": "workspace", "tenant": "own"}
 
 CATEGORIES: dict[str, dict[str, list[str]]] = {
     "super_admin": {"admins": ["admin."], "codes": ["code."], "organization": ["org.", "profile."]},
@@ -46,9 +58,72 @@ def _like_escape(text: str) -> str:
 
 
 class AuditService:
-    def __init__(self, db: Database, keys: FieldCipher | None = None) -> None:
+    def __init__(
+        self, db: Database, keys: FieldCipher | None = None, payloads: PayloadReader | None = None
+    ) -> None:
         self._db = db
         self._keys = keys or field_cipher_from_settings()
+        self._payloads = payloads  # built on first use: only the audit deployable opens payloads
+
+    def payload(self, p: Principal, event_id: int) -> dict[str, Any]:
+        """One event's sealed payload, opened for a viewer whose read scope covers it (PAYLOAD_SCOPES). An event
+        outside the viewer's scope is reported as not found, so its existence is not revealed."""
+        m = p.membership
+        assert m is not None
+        rule = PAYLOAD_SCOPES.get(m.role)
+        if rule is None:
+            raise Forbidden("Audit payloads are not shown to this role.")
+        where, args = self._scope(p)
+        if rule == "own":
+            where += " and e.actor_id = %s::uuid"
+            args.append(p.user_id)
+        if self._payloads is None:
+            from audit.anchor import PayloadReader
+
+            self._payloads = PayloadReader(provider_from_settings())
+        with self._db.as_service("audit", p) as conn:
+            row = conn.execute(
+                "select e.id, e.created_at, e.org_id, e.workspace_id, e.action, e.payload_ct_sha256,"  # noqa: S608 - WHERE fragments are fixed SQL from _scope; values bound
+                f" e.payload_key_id from audit_events e where e.id = %s and {where}",
+                [event_id, *args],
+            ).fetchone()
+            if row is None:
+                raise NotFound("Audit event not found.")
+            opened = self._payloads.payload(conn, dict(row))
+        return {
+            "id": row["id"],
+            "action": row["action"],
+            "created_at": row["created_at"].isoformat(),
+            "payload": opened,
+            # The month's audit key was destroyed (retention, R-61.6): the chain still verifies, the content is gone.
+            "shredded": opened is None,
+        }
+
+    def activity_counts(self, p: Principal, since: datetime | None = None) -> list[dict[str, Any]]:
+        """Super Admin only (R-62.2): workspace activity as counts per workspace and action category; no actors,
+        targets, titles or payloads."""
+        m = p.membership
+        assert m is not None
+        if m.role != "super_admin":
+            raise Forbidden("Activity counts are for the Super Admin.")
+        where, args = "e.org_id = %s and e.workspace_id is not null", [m.org_id]
+        if since is not None:
+            where += " and e.created_at >= %s"
+            args.append(since)
+        with self._db.as_service("audit", p) as conn:
+            rows = conn.execute(
+                "select e.workspace_id, split_part(e.action, '.', 1) as category, count(*) as n"  # noqa: S608 - fixed SQL; values bound
+                f" from audit_events e where {where} group by 1, 2 order by 1, 2",
+                args,
+            ).fetchall()
+        return [
+            {
+                "workspace_id": str(r["workspace_id"]),
+                "category": r["category"],
+                "count": int(r["n"]),
+            }
+            for r in rows
+        ]
 
     @staticmethod
     def _shared(p: Principal) -> tuple[str, list[Any]]:

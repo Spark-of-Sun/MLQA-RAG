@@ -48,11 +48,10 @@ def test_route_states_are_the_6_2_membership_states(route: str) -> None:
 
 
 def test_remove_steps_up_on_both_routes() -> None:
+    # §15.4, §15.6: removal is DELETE on the membership, with step-up.
     rules = route_rules()
-    assert rules[("POST", "/v1/org/admins/{membership_id}/{action}")].requires_step_up("remove")
-    assert rules[("POST", "/v1/workspace/members/{membership_id}/{action}")].requires_step_up(
-        "remove"
-    )
+    assert rules[("DELETE", "/v1/org/admins/{membership_id}")].requires_step_up()
+    assert rules[("DELETE", "/v1/workspace/tenants/{membership_id}")].requires_step_up()
 
 
 def test_sso_connection_is_enabled_with_automatic_membership_off() -> None:

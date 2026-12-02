@@ -108,13 +108,16 @@ contracts: ## regenerate contracts/openapi/gateway.json and the frontend's typed
 	pnpm --dir frontend gen:api
 
 
-.PHONY: test gate advance paths versions contracts state-machines workers ops
+.PHONY: test gate advance paths versions contracts state-machines workers drill ops
 
 state-machines: ## check the generated transitions revision; REVISION=NNNN_name writes a new one after the head
 	$(PY) python tools/state_machine_gen.py $(if $(REVISION),--revision $(REVISION),--check)
 
-workers: ## run the production background processes (identity, audit, ingestion worker, indexer, reconciler)
+workers: ## run the production background processes (identity, audit, ingestion worker, indexer, reconciler, retention)
 	$(PY) python tools/dev.py --workers
+
+drill: ## run a recovery drill on scratch targets only: DRILL=restore-shred|escrow|destroy|all (never the live database)
+	$(PY) python -m audit.drills $(or $(DRILL),all)
 
 ops: ## run the operator plane API on 127.0.0.1:8006 (operator ingress only)
 	$(PY) uvicorn ops.asgi:app --host 127.0.0.1 --port 8006

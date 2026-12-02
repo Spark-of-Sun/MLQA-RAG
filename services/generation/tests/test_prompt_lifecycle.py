@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 
 import generation
-from gateway import query_flow
+from gateway_inprocess import query_flow
 from generation import GenerationService, PromptRegistryError
 from generation.prompts import (
     PROMPTS,
@@ -62,7 +62,7 @@ def test_the_entailment_call_is_gone() -> None:
     assert not hasattr(GenerationService, "entailment")
     assert not hasattr(generation, "EntailmentResult")
     assert not hasattr(Settings(), "verify_entailment")
-    # `verify` is live again only as the flag-off V6 judge (gateway.entailment), outside the answer path.
+    # `verify` is live again only as the flag-off V6 judge (gateway_inprocess.entailment), outside the answer path.
     assert "verify" in load_prompts().versions
 
 

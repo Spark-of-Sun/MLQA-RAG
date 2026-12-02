@@ -3,10 +3,16 @@
 import { Users } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useState } from "react";
 
+import { GovernanceCenter } from "@/components/governance/governance-center";
+import { BreakGlassPanel } from "@/components/manage/break-glass";
 import { CodePanel } from "@/components/manage/code-panel";
-import { Alert, Button, Card, ConfirmButton, EmptyState, Modal, PageHeader, Spinner, StatusBadge } from "@/components/ui";
+import { HoldingQueue } from "@/components/manage/holding-queue";
+import { OperatorApprovals } from "@/components/manage/operator-approvals";
+import { ReasonButton, type Reason } from "@/components/manage/reason-dialog";
+import { WorkspacePolicyPanel } from "@/components/manage/workspace-policy";
+import { Button, Card, EmptyState, ErrorAlert, Modal, PageHeader, Spinner, StatusBadge } from "@/components/ui";
 import { LocalTime } from "@/components/local-time";
-import { api, errorMessage } from "@/lib/api-client";
+import { api, failure, type Failure } from "@/lib/api-client";
 import { formatTokens } from "@/lib/format";
 import type { MemberRow } from "@/lib/types";
 
@@ -79,17 +85,28 @@ function MemberDetails({ m, shown, onClose }: { m: MemberRow; shown: Shown; onCl
   );
 }
 
-export function ManageTenants({ workspaceName, profiles, usage }: { workspaceName: string } & Shown) {
+/** The workspace policy section: what needs a second approver (blueprint 17.1 policy tab, R-80.5) and break-glass. */
+type Policy = { workspaceId: string; governance: boolean; breakGlass: boolean };
+
+const PENDING_FIRST = (a: MemberRow, b: MemberRow) => Number(b.status === "pending") - Number(a.status === "pending");
+
+export function ManageTenants({
+  workspaceName,
+  profiles,
+  usage,
+  policy,
+}: { workspaceName: string; policy: Policy } & Shown) {
   const shown: Shown = { profiles, usage };
   const [rows, setRows] = useState<MemberRow[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | Failure | null>(null);
   const [details, setDetails] = useState<MemberRow | null>(null);
 
   const load = useCallback(async () => {
     try {
-      setRows(await api.get<MemberRow[]>("workspace/members"));
+      // Pending requests are pinned to the top (blueprint 17.2); the order is otherwise the server's.
+      setRows((await api.get<MemberRow[]>("workspace/tenants")).sort(PENDING_FIRST));
     } catch (e) {
-      setError(errorMessage(e));
+      setError(failure(e));
     }
   }, []);
 
@@ -97,13 +114,14 @@ export function ManageTenants({ workspaceName, profiles, usage }: { workspaceNam
     void load();
   }, [load]);
 
-  async function act(id: string, action: string) {
+  async function act(id: string, action: string, reason?: Reason) {
     setError(null);
     try {
-      await api.post(`workspace/members/${id}/${action}`);
+      // §15.6: removal is DELETE on the membership; the other decisions are POST .../{action}.
+      await (action === "remove" ? api.del(`workspace/tenants/${id}`, reason) : api.post(`workspace/tenants/${id}/${action}`, reason));
       await load();
     } catch (e) {
-      setError(errorMessage(e));
+      setError(failure(e));
     }
   }
 
@@ -120,7 +138,7 @@ export function ManageTenants({ workspaceName, profiles, usage }: { workspaceNam
       />
       <div className="space-y-6">
         <CodePanel kind="admin" />
-        {error && <Alert>{error}</Alert>}
+        {error && <ErrorAlert error={error} />}
         <Card>
           <div className="border-b border-ink-100 px-5 py-3">
             <h2 className="font-semibold text-ink-950">Members</h2>
@@ -193,20 +211,20 @@ export function ManageTenants({ workspaceName, profiles, usage }: { workspaceNam
                       <div className="flex justify-end gap-2">
                         {r.status === "pending" && (
                           <>
-                            <Button className="px-2.5 py-1.5 text-xs" onClick={() => act(r.id, "approve")}>
+                            <Button className="px-2.5 py-1.5 text-xs" onClick={() => void act(r.id, "approve")}>
                               Approve
                             </Button>
-                            <ConfirmButton label="Reject" onConfirm={() => act(r.id, "reject")} />
+                            <ReasonButton label="Reject" title={`Reject ${r.name || r.email || "member"}`} onConfirm={(why) => act(r.id, "reject", why)} />
                           </>
                         )}
-                        {r.status === "active" && <ConfirmButton label="Suspend" onConfirm={() => act(r.id, "suspend")} />}
+                        {r.status === "active" && <ReasonButton label="Suspend" title={`Suspend ${r.name || r.email || "member"}`} onConfirm={(why) => act(r.id, "suspend", why)} />}
                         {r.status === "suspended" && (
-                          <Button variant="secondary" className="px-2.5 py-1.5 text-xs" onClick={() => act(r.id, "reactivate")}>
+                          <Button variant="secondary" className="px-2.5 py-1.5 text-xs" onClick={() => void act(r.id, "reactivate")}>
                             Reactivate
                           </Button>
                         )}
                         {(r.status === "active" || r.status === "suspended") && (
-                          <ConfirmButton label="Remove" onConfirm={() => act(r.id, "remove")} />
+                          <ReasonButton label="Remove" title={`Remove ${r.name || r.email || "member"}`} onConfirm={(why) => act(r.id, "remove", why)} />
                         )}
                       </div>
                     </td>
@@ -216,6 +234,24 @@ export function ManageTenants({ workspaceName, profiles, usage }: { workspaceNam
             </table>
           )}
         </Card>
+        <HoldingQueue />
+        <section aria-labelledby="workspace-policy" className="space-y-4">
+            <h2 id="workspace-policy" className="text-lg font-semibold text-ink-950">Workspace policy</h2>
+            <WorkspacePolicyPanel />
+            {policy.governance && (
+              <Card className="p-5">
+                <GovernanceCenter
+                  embedded
+                  title="Admin private reading"
+                  subtitle="Reading members' private documents is off by default. Enabling it is a request that the organization owner or a co-owner must approve, after a waiting period."
+                  kinds={["private_read_enable"]}
+                  defaultTarget={policy.workspaceId}
+                />
+              </Card>
+            )}
+            {policy.breakGlass && <BreakGlassPanel />}
+            <OperatorApprovals scope="workspace" />
+          </section>
         {usage && <p className="text-xs text-ink-400">
           Private documents are counted only; you cannot open them. Shared by you counts documents you shared with that
           member by name plus the documents you shared with the whole workspace. Questions counts every question asked, not chats. Tokens are approximate: what the model reported for answering,

@@ -3,7 +3,8 @@
 import { ShieldCheck } from "lucide-react";
 import { useRef, useState } from "react";
 
-import { Alert, Button, Card, PageHeader } from "@/components/ui";
+import { Button, Card, ErrorAlert, PageHeader } from "@/components/ui";
+import type { Failure } from "@/lib/api-client";
 import { streamAnswer, type StreamItem } from "@/lib/answer-stream";
 
 interface FinalCitation {
@@ -21,7 +22,8 @@ interface StreamTurn {
   done: boolean;
   outcome?: string;
   citations: FinalCitation[];
-  error?: string;
+  requestId?: string;
+  error?: Failure;
 }
 
 // Sentence-gated answers (blueprint 11.6, 17.3): each sentence appears only after the validator passed it and its
@@ -45,9 +47,12 @@ export function StreamingChat() {
     setBusy(true);
     abort.current = new AbortController();
     await streamAnswer(q, {
+      onMeta: (meta) => { update(key, (t) => ({ ...t, requestId: meta.request_id })); },
       onItem: (item) => { update(key, (t) => ({ ...t, items: [...t.items.filter((i) => i.seq !== item.seq), item] })); },
       onDone: (d) => { update(key, (t) => ({ ...t, done: true, outcome: d.outcome, citations: d.citations as FinalCitation[] })); },
-      onError: (detail) => { update(key, (t) => ({ ...t, done: true, error: detail })); },
+      onError: (detail, info) => {
+        update(key, (t) => ({ ...t, done: true, error: { message: detail, info: { ...info, requestId: info?.requestId ?? t.requestId } } }));
+      },
     }, abort.current.signal);
     setBusy(false);
   }
@@ -68,7 +73,7 @@ export function StreamingChat() {
               ))}
               {!t.done && <p className="text-xs text-ink-400">Checking the next sentence…</p>}
             </div>
-            {t.error && <div className="mt-2"><Alert tone="amber">{t.error}</Alert></div>}
+            {t.error && <div className="mt-2"><ErrorAlert tone="amber" error={t.error} /></div>}
             {t.done && t.citations.length > 0 && (
               <ol className="mt-3 space-y-0.5 border-t border-ink-100 pt-2 text-xs text-ink-600">
                 {t.citations.map((c) => (

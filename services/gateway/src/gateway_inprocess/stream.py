@@ -1,7 +1,7 @@
 """Gated SSE delivery, the default for every answer once `sentence_streaming` is on (blueprint 4.4, 11.6, 17.3, D15;
 KD-7, R-48, DEV-08).
 
-    POST /v1/queries/stream    ->  text/event-stream
+    POST /v1/query/stream      ->  text/event-stream
 
 Delivery follows the workspace policy `on_fail` (R-48.1, R-48.2):
     strip (default)  sentence_gated: each sentence leaves as soon as its signed verdict verifies and its
@@ -9,12 +9,14 @@ Delivery follows the workspace policy `on_fail` (R-48.1, R-48.2):
     regenerate       buffered: nothing leaves until one whole attempt validates; at most 2 regenerations, then the
                      query fails with a clear message. The released sentences still go through the same gate.
 
-Events (each with `id: <seq>` so `Last-Event-ID` resumes):
+Events (one serializer, `gateway.resume.sse`; each has an `id:` numbered 1, 2, 3, ... per request so
+`Last-Event-ID` resumes from the Valkey resume buffer, R-48.9, R-48.10):
     meta      {query_id, request_id}                    first, before any model call
     sentence  {seq, text, citations[], refusal}         a verified sentence, after its audit event committed
     stripped  {seq, marker, reason}                     a sentence that failed validation (marker and check code)
     done      {outcome, citations[], model, latency_ms, refusal?}   final; `refusal` when nothing was verified
-    error     {detail}                                  the stream stopped; nothing after this was released
+    error     {detail, code?, request_id?}              the stream stopped; nothing after this was released
+                                                        (code and request_id with FRONTEND_VERBOSE_ERRORS on)
 
 Write-ahead rule (R-48.7, R-48.8): `query.started` commits before retrieval; each `segment.released` commits (with
 the query_segments row) before its sentence is sent; `query.completed` carries the sealed payload. If any audit
@@ -32,7 +34,6 @@ within the SLO and the provider connection is closed (G3.4, G6.10).
 
 from __future__ import annotations
 
-import base64
 import hashlib
 import json
 import logging
@@ -55,6 +56,7 @@ from citation_validator.streaming import (
     VerifiedVerdict,
     check_verdict,
 )
+from gateway.resume import EventLog, ResumeBuffer
 from generation.ledger import load_ledger
 from generation.streaming import (
     BudgetedPrompt,
@@ -67,7 +69,7 @@ from lmqa_auth.context import ContextTokenError, Signer
 from lmqa_db import Database, Scope
 from lmqa_keys import Field, FieldCipher
 from lmqa_models.contracts import feature_enabled
-from lmqa_models.errors import BadRequest, Forbidden
+from lmqa_models.errors import BadRequest, Forbidden, NotFound
 from lmqa_models.principal import Principal
 from lmqa_models.rag import CANONICAL_REFUSAL
 from lmqa_models.settings import Settings
@@ -85,15 +87,6 @@ STOPPED = "No further text was released."
 ON_FAIL = frozenset({"strip", "regenerate"})
 
 
-def sse(event: str, data: dict[str, Any], event_id: int | None = None) -> bytes:
-    lines = []
-    if event_id is not None:
-        lines.append(f"id: {event_id}")
-    lines.append(f"event: {event}")
-    lines.append("data: " + json.dumps(data, separators=(",", ":"), default=str))
-    return ("\n".join(lines) + "\n\n").encode()
-
-
 class PrincipalChanged(ContextTokenError):
     """`principal_version` moved during the stream (role, status or workspace changed): abort (R-28.6)."""
 
@@ -105,17 +98,6 @@ class RegenerateExhaustedError(Exception):
 def failed_check(checks: dict[str, bool]) -> str:
     """The reason code of a stripped sentence: the first failing check in V1 to V8 order."""
     return next((c for c in CHECK_CODES if checks.get(c) is False), "unverified")
-
-
-def _stored_checks(token: str) -> dict[str, bool]:
-    """Check results from a stored verdict token, for the resumed marker only (it was verified before release)."""
-    try:
-        part = token.split(".")[1]
-        claims: dict[str, Any] = json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4)))
-        checks: dict[str, Any] = claims["checks"]
-        return {str(k): bool(v) for k, v in checks.items()}
-    except IndexError, KeyError, TypeError, ValueError, AttributeError:
-        return {}
 
 
 @dataclass(frozen=True)
@@ -152,6 +134,7 @@ class _Run:
     stripped: int = 0
     refusals: int = 0
     attempts: int = 0
+    events: EventLog = field(default_factory=EventLog)  # `id:` numbering and the resume buffer
 
     @property
     def outcome(self) -> str:
@@ -169,11 +152,13 @@ class StreamDeps:
     trust_roots: dict[str, Any]  # root kid -> public key, for verdict verification
     register_stream: Callable[[str, Callable[[], None]], Callable[[], None]]
     keys: FieldCipher  # questions, results, segment text and chat titles are sealed (R-51.3)
-    nli: EntailmentJudge | None = None  # V6 (gateway.entailment.v6_judge); None fails V6 closed
+    nli: EntailmentJudge | None = None  # V6 (entailment.v6_judge); None fails V6 closed
     # certificate kids revoked on `revocation:signer`; their verdicts no longer verify
     revoked_signers: set[str] = field(default_factory=set[str])
     on_fail: Callable[[str], str] | None = None  # workspace_id -> strip | regenerate; None: strip
     generate: Callable[[Settings, BudgetedPrompt, StreamState], Iterator[str]] = stream_answer
+    # The Last-Event-ID buffer in Valkey (R-48.10); None: nothing is buffered.
+    resume: ResumeBuffer | None = None
 
 
 class SentenceStream:
@@ -201,11 +186,15 @@ class SentenceStream:
             pv = self._pv(scope)
         return Admitted(q, on_fail, pv)
 
-    def run(self, p: Principal, admitted: Admitted) -> Iterator[bytes]:
+    def run(  # noqa: PLR0915 - one linear write-ahead flow; splitting it is a DEV-33 follow-up
+        self, p: Principal, admitted: Admitted, request_id: str | None = None
+    ) -> Iterator[bytes]:
         m = p.membership
         assert m is not None and m.workspace_id
         q = admitted.question
-        request_id = str(uuid.uuid4())
+        # The HTTP request's id (gateway.request_id) when there is one, so logs, headers and events agree.
+        request_id = request_id or str(uuid.uuid4())
+        events = EventLog(self._d.resume, p, request_id)
         state = StreamState()
         unregister = self._d.register_stream(p.user_id, state.cancel.set)
         started = time.monotonic()
@@ -265,8 +254,9 @@ class SentenceStream:
                         "on_fail": admitted.on_fail,
                     },
                 )
-            run = _Run(qid, request_id, q, admitted.pv)
-            yield sse("meta", {"query_id": qid, "request_id": request_id})
+            run = _Run(qid, request_id, q, admitted.pv, events=events)
+            # Not buffered: a resuming client already has it.
+            yield events.emit("meta", {"query_id": qid, "request_id": request_id}, buffered=False)
 
             # 2. retrieval under RLS; retrieval itself writes the ledger for this query row (R-31.1, DEV-46). The
             # organization's provider, keys and prompt budget apply from here on (R-50.1, DEV-31).
@@ -291,19 +281,31 @@ class SentenceStream:
         except RegenerateExhaustedError:
             log.warning("regenerate: no attempt validated")
             self._fail(p, run)
-            yield sse("error", {"detail": REGENERATE_EXHAUSTED})
+            yield self._error_event(events, REGENERATE_EXHAUSTED, "regenerate_exhausted")
         except (StreamError, ContextTokenError) as exc:
             log.warning("stream stopped: %s", type(exc).__name__)
             self._fail(p, run)
-            yield sse("error", {"detail": STOPPED})
+            yield self._error_event(events, STOPPED, "stream_stopped")
         except Exception:
             log.exception("stream failed")
             self._fail(p, run)
-            yield sse("error", {"detail": STOPPED})
+            yield self._error_event(events, STOPPED, "internal_error")
             raise
         finally:
             state.cancel.set()
             unregister()
+            if run is not None and not events.terminal:
+                # The client went away mid-answer (the generator was closed): end the buffered stream, so a
+                # reconnect gets the released sentences and then a definite end instead of waiting.
+                self._error_event(events, STOPPED, "stream_stopped")
+
+    def _error_event(self, events: EventLog, detail: str, code: str) -> bytes:
+        """`error {detail}`; with FRONTEND_VERBOSE_ERRORS on also `code` and `request_id` (the 0.2 error
+        envelope, R-48.8, R-16.10)."""
+        data: dict[str, Any] = {"detail": detail}
+        if getattr(self._d.settings, "frontend_verbose_errors", False):
+            data |= {"code": code, "request_id": events.request_id}
+        return events.emit("error", data)
 
     @staticmethod
     def _field(purpose: str, m: Any, object_id: str) -> Field:
@@ -484,7 +486,9 @@ class SentenceStream:
         # Committed: only now does anything about this sentence leave the system (R-48.7).
         if not ok:
             run.stripped += 1
-            yield sse("stripped", {"seq": seq, "marker": STRIP_MARKER, "reason": reason}, seq)
+            yield run.events.emit(
+                "stripped", {"seq": seq, "marker": STRIP_MARKER, "reason": reason}
+            )
             return
         if kind == "refusal":
             run.refusals += 1
@@ -508,10 +512,10 @@ class SentenceStream:
             cites.append(
                 {"number": entry["number"], "chunk_id": c["chunk_id"], "spans": c["spans"]}
             )
-        yield sse(
+        # Released: signed, verified and audited, so it may go to the resume buffer.
+        yield run.events.emit(
             "sentence",
             {"seq": seq, "text": verdict.text, "citations": cites, "refusal": kind == "refusal"},
-            seq,
         )
 
     def _finish(
@@ -590,7 +594,7 @@ class SentenceStream:
         }
         if outcome == "refused":
             done["refusal"] = CANONICAL_REFUSAL  # R-48.4: no verified answer -> final refusal
-        yield sse("done", done)
+        yield run.events.emit("done", done)
 
     def _fail(self, p: Principal, run: _Run | None) -> None:
         """Mark a write-ahead row that never completed; nothing more was released for it."""
@@ -606,63 +610,19 @@ class SentenceStream:
             log.warning("could not mark query %s failed", run.qid, exc_info=True)
 
     def resume(self, p: Principal, query_id: str, after: int) -> Iterator[bytes]:
-        """Replay only released and audited segments after `after` (G7.11)."""
+        """Replay the events after `Last-Event-ID` = `after` from the Valkey resume buffer (R-48.10, G7.11).
+
+        Eager, so a refusal is an HTTP status before the response starts: the asker's own query (RLS and
+        `user_id`) and a live buffer under this principal's key, else 404 identical to a missing query. Only
+        released events were ever buffered; nothing is regenerated or read from the model."""
         with self._d.db.scoped(p.user_id) as scope:
-            keys = self._d.keys
-            rows = [
-                {
-                    **r,
-                    "text": keys.open(
-                        scope,
-                        Field.workspace(
-                            "segment.text", r["org_id"], r["workspace_id"], f"{query_id}:{r['seq']}"
-                        ),
-                        r["text_ct"],
-                    ),
-                }
-                for r in scope.execute(
-                    "select seq, kind, text_ct, verdict, citations, org_id, workspace_id from query_segments"
-                    " where query_id = %s and seq > %s order by seq",
-                    [query_id, after],
-                ).fetchall()
-            ]
-            q = scope.execute(
-                "select id, org_id, workspace_id, state, outcome, result_ct from queries where id = %s",
-                [query_id],
+            row = scope.execute(
+                "select request_id from queries where id = %s and user_id = %s",
+                [query_id, p.user_id],
             ).fetchone()
-            if q is not None:
-                q = {
-                    **q,
-                    "result": keys.open_json(
-                        scope,
-                        Field.workspace("query.result", q["org_id"], q["workspace_id"], q["id"]),
-                        q["result_ct"],
-                    ),
-                }
-        for r in rows:
-            if r["kind"] == "stripped":
-                reason = failed_check(_stored_checks(str(r["verdict"])))
-                yield sse(
-                    "stripped",
-                    {"seq": r["seq"], "marker": STRIP_MARKER, "reason": reason},
-                    r["seq"],
-                )
-            else:
-                yield sse(
-                    "sentence",
-                    {
-                        "seq": r["seq"],
-                        "text": r["text"],
-                        "citations": r["citations"],
-                        "refusal": r["kind"] == "refusal",
-                    },
-                    r["seq"],
-                )
-        if q and q["state"] == "completed":
-            done: dict[str, Any] = {
-                "outcome": q["outcome"],
-                "citations": (q["result"] or {}).get("citations", []),
-            }
-            if q["outcome"] == "refused":
-                done["refusal"] = CANONICAL_REFUSAL
-            yield sse("done", done)
+        frames = None
+        if row is not None and row["request_id"] and self._d.resume is not None:
+            frames = self._d.resume.replay(p, str(row["request_id"]), after)
+        if frames is None:
+            raise NotFound("Not found")
+        return iter(frames)

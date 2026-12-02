@@ -91,7 +91,14 @@ class OpenBaoProvider:
         # One short-lived client per call: calls are rare (unwrapped keys are cached by the key ring), and no
         # pooled socket outlives the call. The token travels in a header and is never logged.
         with httpx.Client(base_url=self._base_url, headers=self._headers, timeout=10.0) as client:
-            return client.request(method, path, **kwargs)
+            try:
+                return client.request(method, path, **kwargs)
+            except httpx.TransportError as exc:  # unreachable: fail closed (R-34.4)
+                raise KeyProviderError(f"openbao {method} {path}: {type(exc).__name__}") from None
+
+    def ping(self) -> None:
+        """Readiness: raises KeyProviderError unless OpenBao is reachable, initialized and unsealed."""
+        self._call("GET", "sys/health")
 
     def _call(self, method: str, path: str, **kwargs: Any) -> dict[str, Any]:
         resp = self._request(method, path, **kwargs)

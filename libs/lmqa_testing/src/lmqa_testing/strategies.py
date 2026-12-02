@@ -115,8 +115,8 @@ def worlds(  # noqa: C901, PLR0913 - one nested loop per entity kind
                 w.break_glass[members[0].user_id] = around()
             for _ in range(draw(st.integers(1, max_documents))):
                 matter = draw(st.none() | st.sampled_from(matters)) if matters else None
-                # CHECK documents_matter_visibility: visibility `matter` needs a matter_id (R-4.2).
-                visibility = draw(st.sampled_from(("private", "matter"))) if matter else "private"
+                # CHECK documents_matter_visibility: visibility is `matter` exactly when there is a matter_id (R-4.2).
+                visibility = "matter" if matter else "private"
                 owner = draw(st.sampled_from(members)).user_id
                 docs.append(
                     Document(

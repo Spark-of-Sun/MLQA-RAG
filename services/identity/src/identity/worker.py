@@ -1,6 +1,10 @@
 """identity-worker (blueprint 4.2): saga steps, governance clock, expiry sweeps, notifications, Auth0 sync, and the
 current and next month's audit keys of every writable chain, created ahead of the month boundary (KD-10).
 
+The lifecycle step (every cycle, `destruction.Lifecycle.tick`) also runs the retention and destruction clock
+(task 19.7): sealing, audit-month shredding past each organization's retention, R6/R7 for organizations whose
+KeyGuard window has ended, and deletion of their Auth0 Organizations.
+
 Runs on a direct database connection (session state allowed) as the identity role. Each loop is idempotent, so any
 number of workers may run; row locks with SKIP LOCKED keep them from doing the same work twice.
 
@@ -16,10 +20,13 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
 
+from identity.account_api import sync_authenticators
 from identity.auth0_mgmt import management_from_env
+from identity.co_owner_api import register_co_owner_effect
 from identity.destruction import (
     Lifecycle,
     org_delete_effect,
+    org_key_destroy_effect_factory,
     workspace_destroy_effect_factory,
     workspace_unseal_effect_factory,
 )
@@ -27,6 +34,7 @@ from identity.governance import GovernanceService
 from identity.lifecycle import (
     Notifier,
     co_owner_set_effect,
+    owner_recovery_effect_factory,
     reconcile_auth0_roles,
     smtp_from_env,
     successor_transfer_effect,
@@ -66,12 +74,19 @@ def build() -> dict[str, Any]:
             "wall_lift": ScopeAdmin.lift_wall_effect,
             "private_read_enable": ScopeAdmin.private_read_enable_effect,
             "successor_transfer": successor_transfer_effect,
+            "owner_recovery": owner_recovery_effect_factory(auth0),
             "co_owner_set": co_owner_set_effect,
             "org_delete": org_delete_effect,
             "workspace_destroy": workspace_destroy_effect_factory(keyring),
             "workspace_unseal": workspace_unseal_effect_factory(keyring, None),
+            # Key stages: KeyGuard is the only disable or destroy path (R-54.4).
+            "org_key_destroy": org_key_destroy_effect_factory(provider),
+            "platform_destroy": org_key_destroy_effect_factory(provider),
         },
     )
+    register_co_owner_effect(
+        governance
+    )  # task 23.2: activate the accepted co-owner, then `co_owner_set_effect`
     return {
         "db": db,
         "conn": conn,
@@ -80,7 +95,7 @@ def build() -> dict[str, Any]:
         "scope": ScopeAdmin(conn, policy, Notifier.enqueue),
         "notifier": Notifier(conn, smtp_from_env(env)),
         "auth0": auth0,
-        "lifecycle": Lifecycle(conn, policy, keyring, provider),
+        "lifecycle": Lifecycle(conn, policy, keyring, provider, auth0),
         "saga": OrganizationSaga(
             conn,
             provider,
@@ -98,6 +113,8 @@ def run_once(parts: dict[str, Any]) -> dict[str, Any]:
         "sweep": parts["scope"].sweep(),
         "mail": parts["notifier"].deliver(),
         "lifecycle": parts["lifecycle"].tick(),
+        # task 23.3: authenticator counts, read-only from the Management API
+        "authenticators": sync_authenticators(parts["conn"], parts["auth0"]),
     }
     keys = provision_audit_keys(parts["conn"], parts["keyring"])
     out["audit_keys"] = {"created": keys.created, "failed": len(keys.failed)}

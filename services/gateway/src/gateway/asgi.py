@@ -1,4 +1,4 @@
-"""ASGI entry point for the gateway image: `uvicorn gateway.asgi:app`."""
+"""ASGI entry point for the gateway edge image (`SERVICE_TRANSPORT=http`): `uvicorn gateway.asgi:app`."""
 
 from gateway.app import create_app
 

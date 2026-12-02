@@ -61,7 +61,7 @@ RETRIES = 2  # a question that hits a provider error (503, timeout) is retried a
 RETRY_PAUSE_S = 30
 
 from citation_validator import build_result, validate  # noqa: E402
-from gateway.entailment import v6_judge  # noqa: E402
+from gateway_inprocess.entailment import v6_judge  # noqa: E402
 from generation import GenerationService, LLMError  # noqa: E402
 from lmqa_db import Claims, Database  # noqa: E402
 from lmqa_keys import field_cipher_from_settings  # noqa: E402

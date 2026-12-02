@@ -6,9 +6,10 @@ import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 
 import { Logo } from "@/components/logo";
+import { StatusPoller } from "@/components/onboarding/status-poller";
 import { ThemeSwitch } from "@/components/theme-switch";
-import { Alert, Button, Card } from "@/components/ui";
-import { api, errorMessage } from "@/lib/api-client";
+import { Alert, Button, Card, ErrorAlert } from "@/components/ui";
+import { api, failure, type Failure } from "@/lib/api-client";
 import { codeProblem, formatCode, normalizeCode } from "@/lib/codes";
 import type { Me } from "@/lib/types";
 
@@ -18,6 +19,8 @@ type Flow = "choose" | "create" | "admin" | "tenant";
 export function Onboarding({ me }: { me: Me }) {
   const [flow, setFlow] = useState<Flow>("choose");
   const [prefill, setPrefill] = useState("");
+  // An email-bound successor invite (task 23.1, R-18.2) joins an existing frozen workspace: no workspace name.
+  const [successor, setSuccessor] = useState(false);
 
   useEffect(() => {
     // Invite links carry the code in the URL fragment, which is never sent to a server (blueprint 7.6).
@@ -27,6 +30,7 @@ export function Onboarding({ me }: { me: Me }) {
     if (code && (join === "admin" || join === "tenant")) {
       setFlow(join);
       setPrefill(code);
+      setSuccessor(join === "admin" && hash.get("invite") === "successor");
     }
     if (window.location.hash) window.history.replaceState(null, "", window.location.pathname);
   }, []);
@@ -60,7 +64,7 @@ export function Onboarding({ me }: { me: Me }) {
               <ArrowLeft className="size-4" aria-hidden /> Back
             </button>
             {flow === "create" && <CreateOrg />}
-            {flow === "admin" && <JoinAdmin prefill={prefill} />}
+            {flow === "admin" && <JoinAdmin prefill={prefill} successor={successor} />}
             {flow === "tenant" && <JoinTenant prefill={prefill} />}
           </div>
         )}
@@ -130,7 +134,7 @@ function CreateOrg() {
   // one key per form: a resubmit after a timeout replays the same saga instead of starting a second one (R-12.5)
   const [idempotencyKey] = useState(() => crypto.randomUUID());
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | Failure | null>(null);
   const [pending, setPending] = useState(false);
   async function submit() {
     setBusy(true);
@@ -149,7 +153,7 @@ function CreateOrg() {
       setPending(true);
       setBusy(false);
     } catch (e) {
-      setError(errorMessage(e));
+      setError(failure(e));
       setBusy(false);
     }
   }
@@ -214,7 +218,7 @@ function CreateOrg() {
             ))}
           </select>
         </div>
-        {error && <Alert>{error}</Alert>}
+        {error && <ErrorAlert error={error} />}
         {pending && (
           <Alert tone="amber">Your organization is still being set up. Submit again in a minute to check.</Alert>
         )}
@@ -248,12 +252,12 @@ function CodeInput({ length, value, onChange }: { length: 32 | 64; value: string
   );
 }
 
-function JoinAdmin({ prefill }: { prefill: string }) {
+function JoinAdmin({ prefill, successor = false }: { prefill: string; successor?: boolean }) {
   const finish = useFinish();
   const [code, setCode] = useState(normalizeCode(prefill));
   const [workspace, setWorkspace] = useState("");
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | Failure | null>(null);
   async function submit() {
     setBusy(true);
     setError(null);
@@ -261,15 +265,17 @@ function JoinAdmin({ prefill }: { prefill: string }) {
       await api.post("onboarding/join-admin", { code, workspace_name: workspace });
       finish();
     } catch (e) {
-      setError(errorMessage(e));
+      setError(failure(e));
       setBusy(false);
     }
   }
   return (
     <Card className="p-6">
-      <h1 className="text-xl font-semibold text-ink-950">Join as an admin</h1>
+      <h1 className="text-xl font-semibold text-ink-950">{successor ? "Take over a workspace" : "Join as an admin"}</h1>
       <p className="mt-1 text-sm text-ink-500">
-        Your request goes to the organization&apos;s Super Admin. Your workspace opens once they approve it.
+        {successor
+          ? "You were invited as the successor admin of an existing workspace. The handover needs approval by two people and a waiting period."
+          : "Your request goes to the organization\u2019s Super Admin. Your workspace opens once they approve it."}
       </p>
       <form
         className="mt-6 space-y-5"
@@ -279,21 +285,27 @@ function JoinAdmin({ prefill }: { prefill: string }) {
         }}
       >
         <CodeInput length={64} value={code} onChange={setCode} />
-        <div>
-          <label htmlFor="ws-name" className="text-sm font-medium text-ink-800">
-            Name your workspace
-          </label>
-          <input
-            id="ws-name"
-            value={workspace}
-            onChange={(e) => { setWorkspace(e.target.value); }}
-            maxLength={120}
-            placeholder="Litigation, Cardiology, …"
-            className="mt-1.5 w-full rounded-lg border border-ink-200 px-3 py-2 text-sm outline-none focus:border-brand-400"
-          />
-        </div>
-        {error && <Alert>{error}</Alert>}
-        <Button type="submit" busy={busy} disabled={codeProblem(code, 64) !== null || !code || workspace.trim().length < 2}>
+        {!successor && (
+          <div>
+            <label htmlFor="ws-name" className="text-sm font-medium text-ink-800">
+              Name your workspace
+            </label>
+            <input
+              id="ws-name"
+              value={workspace}
+              onChange={(e) => { setWorkspace(e.target.value); }}
+              maxLength={120}
+              placeholder="Litigation, Cardiology, …"
+              className="mt-1.5 w-full rounded-lg border border-ink-200 px-3 py-2 text-sm outline-none focus:border-brand-400"
+            />
+          </div>
+        )}
+        {error && <ErrorAlert error={error} />}
+        <Button
+          type="submit"
+          busy={busy}
+          disabled={codeProblem(code, 64) !== null || !code || (!successor && workspace.trim().length < 2)}
+        >
           Send request
         </Button>
       </form>
@@ -306,14 +318,14 @@ function JoinTenant({ prefill }: { prefill: string }) {
   const [code, setCode] = useState(normalizeCode(prefill));
   const [preview, setPreview] = useState<{ organization: string; workspace: string; admin: string | null } | null>(null);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | Failure | null>(null);
   async function check() {
     setBusy(true);
     setError(null);
     try {
-      setPreview(await api.post("onboarding/preview-tenant", { code }));
+      setPreview(await api.post("onboarding/join-tenant/preview", { code }));
     } catch (e) {
-      setError(errorMessage(e));
+      setError(failure(e));
     } finally {
       setBusy(false);
     }
@@ -325,7 +337,7 @@ function JoinTenant({ prefill }: { prefill: string }) {
       await api.post("onboarding/join-tenant", { code });
       finish();
     } catch (e) {
-      setError(errorMessage(e));
+      setError(failure(e));
       setBusy(false);
     }
   }
@@ -346,7 +358,7 @@ function JoinTenant({ prefill }: { prefill: string }) {
               {preview.admin ? ` · admin ${preview.admin}` : ""}
             </p>
           </div>
-          {error && <Alert>{error}</Alert>}
+          {error && <ErrorAlert error={error} />}
           <div className="flex gap-2">
             <Button busy={busy} onClick={join}>
               Request to join
@@ -365,7 +377,7 @@ function JoinTenant({ prefill }: { prefill: string }) {
           }}
         >
           <CodeInput length={32} value={code} onChange={setCode} />
-          {error && <Alert>{error}</Alert>}
+          {error && <ErrorAlert error={error} />}
           <Button type="submit" busy={busy} disabled={!code || codeProblem(code, 32) !== null}>
             Continue
           </Button>
@@ -378,7 +390,7 @@ function JoinTenant({ prefill }: { prefill: string }) {
 function Pending({ me }: { me: Me }) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | Failure | null>(null);
   const m = me.membership!;
   const approver = m.role === "admin" ? "the organization's Super Admin" : "the workspace admin";
   const suspended = m.status === "suspended" || m.workspace?.status === "frozen" || m.organization.status !== "active";
@@ -388,12 +400,13 @@ function Pending({ me }: { me: Me }) {
       await api.del("onboarding/request");
       router.refresh();
     } catch (e) {
-      setError(errorMessage(e));
+      setError(failure(e));
       setBusy(false);
     }
   }
   return (
     <Card className="p-8 text-center">
+      <StatusPoller />
       <div className="mx-auto flex size-12 items-center justify-center rounded-full bg-amber-50 text-amber-600">
         <Clock className="size-6" aria-hidden />
       </div>
@@ -415,7 +428,7 @@ function Pending({ me }: { me: Me }) {
       )}
       {error && (
         <div className="mt-4">
-          <Alert>{error}</Alert>
+          <ErrorAlert error={error} />
         </div>
       )}
       <div className="mt-6 flex justify-center gap-2">

@@ -19,7 +19,7 @@ from citation_validator.streaming import (
     verdict_trust_roots,
 )
 from citation_validator.validator import sha256_text
-from gateway.stream import SentenceStream, StreamDeps, _Run
+from gateway_inprocess.stream import SentenceStream, StreamDeps, _Run
 from lmqa_auth.context import ContextTokenError, LocalTrustRoot, Signer
 from lmqa_models.principal import Membership, Principal
 

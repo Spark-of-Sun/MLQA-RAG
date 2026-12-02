@@ -1,9 +1,6 @@
-import type { Metadata } from "next";
+import { permanentRedirect } from "next/navigation";
 
-import { Matters } from "@/components/manage/matters";
-
-export const metadata: Metadata = { title: "Matters and walls" };
-
-export default function MattersPage() {
-  return <Matters />;
+// Old address of matters and walls; the §17.1 route is /walls.
+export default function MattersRedirect() {
+  permanentRedirect("/walls");
 }

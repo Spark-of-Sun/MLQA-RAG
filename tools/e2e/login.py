@@ -26,6 +26,7 @@ import os
 import re
 import sys
 import time
+import traceback
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -42,6 +43,36 @@ CONNECTION = "lmqa-dev-users"
 ORG_NAME = "TestOrg E2E"
 WORKSPACE_NAME = "E2E Workspace"
 QUESTION = "What is the limitation period for a breach of contract claim?"
+
+# Redaction for everything the harness prints or writes. Playwright's errors carry a call log with the request
+# headers, session cookie included, so header values, cookie pairs, bearer tokens, JWTs and long opaque strings go.
+_SECRET_HEADER = re.compile(
+    r"(?im)\b((?:set-)?cookie|authorization|proxy-authorization|x-[\w-]*token)(\s*[:=]\s*).*$"
+)
+_SECRET_PAIR = re.compile(
+    r"(?i)\b([\w.-]*(?:session|token|sid|auth|csrf|code_verifier)[\w.-]*)=[^;\s\"'&,]+"
+)
+_SECRET_VALUE = re.compile(
+    r"Bearer\s+\S+|eyJ[\w-]+\.[\w-]+(?:\.[\w-]*)*|AIza[\w-]{20,}|AQ\.[\w-]{20,}|(?<![\w-])[A-Za-z0-9_-]{40,}"
+)
+
+
+def redact(text: str) -> str:
+    """`text` with header values, cookie pairs and token-looking values replaced by `<redacted>`."""
+    text = _SECRET_HEADER.sub(r"\1\2<redacted>", str(text))
+    text = _SECRET_PAIR.sub(r"\1=<redacted>", text)
+    return _SECRET_VALUE.sub("<redacted>", text)
+
+
+def _scrub(value: Any) -> Any:
+    """`value` with `redact` applied to every string inside it (keys included)."""
+    if isinstance(value, str):
+        return redact(value)
+    if isinstance(value, dict):
+        return {_scrub(k): _scrub(v) for k, v in value.items()}
+    if isinstance(value, list | tuple):
+        return [_scrub(v) for v in value]
+    return value
 
 
 class Recorder:
@@ -93,11 +124,13 @@ class Recorder:
             and isinstance(body, dict)
             and isinstance(body.get("code"), str)
         ):
-            self.captured[path] = body["code"]  # never printed or written
+            # Generate (`.../code`) and rotate (`.../code/rotate`) both return the new code (§15.4, §15.6).
+            self.captured[path.removesuffix("/rotate")] = body["code"]  # never printed or written
         self.note(row)
 
     def note(self, row: dict[str, Any]) -> None:
         """Print and append one row (metadata only: statuses, counts, model names; never answer or document text)."""
+        row = _scrub(row)
         self.rows.append(row)
         print("  " + json.dumps(row), flush=True)
         with self.file.open("a", encoding="utf-8") as fh:
@@ -387,7 +420,9 @@ def generate_code(page: Page, env: dict[str, str], role: str, kind: str) -> int:
             page.wait_for_load_state("networkidle")
         button.first.click()
 
-    status = click_with_step_up(page, env, role, click, lambda path: path == api_path)
+    status = click_with_step_up(
+        page, env, role, click, lambda path: path.removesuffix("/rotate") == api_path
+    )
     print(f"[{role}] POST {api_path} -> {status}")
     return status
 
@@ -396,7 +431,7 @@ def approve(page: Page, env: dict[str, str], role: str, kind: str, email: str) -
     url, prefix = (
         ("/manage-admins", "/api/backend/org/admins/")
         if kind == "admin"
-        else ("/manage-tenants", "/api/backend/workspace/members/")
+        else ("/manage-tenants", "/api/backend/workspace/tenants/")
     )
 
     def click() -> None:
@@ -434,7 +469,7 @@ def join(page: Page, env: dict[str, str], role: str, kind: str, code: str) -> in
         page.get_by_role("button", name=re.compile("Join a workspace")).click()
         page.locator("#code").fill(code)
         with page.expect_response(
-            lambda r: urlparse(r.url).path == "/api/backend/onboarding/preview-tenant"
+            lambda r: urlparse(r.url).path == "/api/backend/onboarding/join-tenant/preview"
         ) as info:
             page.get_by_role("button", name="Continue").click()
         if info.value.status != 200:
@@ -497,12 +532,11 @@ _LOCAL_MODEL = re.compile(
     re.IGNORECASE,
 )
 _PROBLEM = re.compile(r"\b(WARNING|ERROR)\b\s+(?P<logger>[\w.]+):\s*(?P<msg>.*)")
-_SECRETISH = re.compile(r"AIza[0-9A-Za-z_-]{20,}|AQ\.[0-9A-Za-z_-]{20,}|Bearer\s+\S+")
-_STARTUP = "V6 by LLM entailment"  # gateway.entailment logs it once per process start
+_STARTUP = "V6 by LLM entailment"  # gateway_inprocess.entailment logs it once per process start
 
 
 def _clip(text: str, n: int = 200) -> str:
-    text = _SECRETISH.sub("<redacted>", " ".join(str(text).split()))
+    text = " ".join(redact(str(text)).split())
     return text if len(text) <= n else text[: n - 1] + "…"
 
 
@@ -707,7 +741,7 @@ def ask_doc(  # noqa: PLR0913, PLR0917 - one recorded step
         context,
         env,
         "POST",
-        "/queries",
+        "/query",
         headers={"content-type": "application/json"},
         data=json.dumps({"question": DOC_QUESTION}),
         timeout=300_000,
@@ -747,7 +781,7 @@ def ask_doc(  # noqa: PLR0913, PLR0917 - one recorded step
         "step": f"{role} asks",
         "role": role,
         "method": "POST",
-        "path": "/api/backend/queries",
+        "path": "/api/backend/query",
         "status": status,
         "outcome": outcome,
         "answerable": res.get("answerable"),
@@ -916,5 +950,18 @@ def main() -> int:  # noqa: C901, PLR0912, PLR0915 - one dispatcher over the com
     return 0
 
 
+def _run() -> int:
+    """`main` with every error message redacted (Playwright call logs list request headers, cookies included)."""
+    try:
+        return main()
+    except SystemExit as exc:
+        if isinstance(exc.code, str):
+            raise SystemExit(redact(exc.code)) from None
+        raise
+    except Exception:  # print a redacted traceback instead of the raw one
+        print(redact(traceback.format_exc()), file=sys.stderr)
+        return 1
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(_run())

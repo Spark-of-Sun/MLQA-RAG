@@ -3,9 +3,10 @@ name = "audit"
 version = "0.1.0"
 description = "Audit service: role-scoped audit views and chain verification (blueprint 13)."
 requires-python = ">=3.14"
-dependencies = ["lmqa-models", "lmqa-db", "lmqa-audit"]
+dependencies = ["lmqa-models", "lmqa-db", "lmqa-audit", "lmqa-auth", "fastapi>=0.165", "uvicorn[standard]>=0.54"]
 
 [tool.uv.sources]
+lmqa-auth = { workspace = true }
 lmqa-models = { workspace = true }
 lmqa-db = { workspace = true }
 lmqa-audit = { workspace = true }

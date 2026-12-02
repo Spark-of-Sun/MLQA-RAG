@@ -10,6 +10,7 @@ Roles are never taken from the token. Both checks run only when the token carrie
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from typing import Any, Protocol
 
 import psycopg
@@ -63,8 +64,25 @@ def _alert_role_mismatch(db: _Db, p: Principal, role_claim: str) -> None:
 
 def check_token_against_db(db: _Db, claims: TokenFacts, p: Principal) -> None:
     """Raise `Unauthorized` when the token's organization or role claim disagrees with the database."""
+    check_token(
+        claims,
+        p,
+        auth0_org=lambda org_id: _auth0_org(db, org_id),
+        alert=lambda who, role_claim: _alert_role_mismatch(db, who, role_claim),
+    )
+
+
+def check_token(
+    claims: TokenFacts,
+    p: Principal,
+    *,
+    auth0_org: Callable[[str], str | None],
+    alert: Callable[[Principal, str], None],
+) -> None:
+    """The same checks with the lookups injected: the in-process pools, or `principal_v` and the identity service
+    (`SERVICE_TRANSPORT=http`, gateway.transport)."""
     if claims.org_id is not None:
-        membership_org = _auth0_org(db, p.membership.org_id) if p.membership else None
+        membership_org = auth0_org(p.membership.org_id) if p.membership else None
         check_membership_org(claims.org_id, membership_org)
     if role_claim_mismatch(claims.role_claim, p.role):
         assert claims.role_claim is not None
@@ -74,5 +92,5 @@ def check_token_against_db(db: _Db, claims: TokenFacts, p: Principal) -> None:
             claims.role_claim,
             p.role,
         )
-        _alert_role_mismatch(db, p, claims.role_claim)
+        alert(p, claims.role_claim)
         raise Unauthorized("role claim mismatch")

@@ -1,0 +1,111 @@
+# Split deployables overlay (KD-1, R-83, R-84; closes DEV-01). The nine §4.2 services run as separate images built
+# from infra/docker/service.Dockerfile, each as its own database role, holding only the credentials named in
+# .env.example. This is a SEPARATE file from compose.yaml on purpose: compose.yaml stays the pinned-image store
+# stack that `make up` / `make start` / `make dev` use unchanged (the in-process gateway on :8000, the web app on
+# :3000). These services build locally, so they carry no pullable digest and must not live in compose.yaml (the
+# Stage 0 pin control, tests/controls.md C-PIN, flags a build-only service there); their base images are pinned by
+# digest inside the Dockerfile instead.
+#
+# Start the split mode (stores from compose.yaml + the nine deployables):
+#   docker compose -f compose.yaml -f compose.services.yaml --profile services up --build
+# The in-process query flow still lives in the gateway; task 7.6 switches it to the HTTP clients these entrypoints
+# expose. Host ports bind 127.0.0.1 only; the stores network publishes none outside local (pending Q-02, Q-40).
+
+# env_file loads the same .env the host run uses, so role passwords, service credentials and the trust bundle path
+# come from there by name, never baked into an image.
+x-service: &service
+  restart: unless-stopped
+  security_opt: [no-new-privileges:true]
+  profiles: [services]
+  env_file: [.env]
+  read_only: true
+  tmpfs: ["/tmp"]
+  user: "10001:10001"
+  depends_on:
+    postgres: {condition: service_healthy}
+    pgbouncer: {condition: service_healthy}
+  mem_limit: 1g
+
+services:
+  gateway-svc:
+    <<: *service
+    build: {context: ., dockerfile: infra/docker/service.Dockerfile, target: gateway}
+    container_name: lmqa-gateway-svc
+    ports: ["127.0.0.1:18000:8000"]
+    networks: [edge, control, data, stores]
+    volumes:
+      - trust:/app/data/trust  # the gateway writes the trust bundle the others read
+
+  identity-svc:
+    <<: *service
+    build: {context: ., dockerfile: infra/docker/service.Dockerfile, target: identity}
+    container_name: lmqa-identity-svc
+    ports: ["127.0.0.1:18005:8005"]
+    networks: [control, ops, stores]
+    volumes:
+      - trust:/app/data/trust:ro
+
+  ingestion-svc:
+    <<: *service
+    build: {context: ., dockerfile: infra/docker/service.Dockerfile, target: ingestion}
+    container_name: lmqa-ingestion-svc
+    ports: ["127.0.0.1:18001:8001"]
+    networks: [data, stores]
+    volumes:
+      - trust:/app/data/trust:ro
+
+  retrieval-svc:
+    <<: *service
+    build: {context: ., dockerfile: infra/docker/service.Dockerfile, target: retrieval}
+    container_name: lmqa-retrieval-svc
+    ports: ["127.0.0.1:18002:8002"]
+    networks: [data, stores]
+    volumes:
+      - trust:/app/data/trust:ro
+
+  generation-svc:
+    <<: *service
+    build: {context: ., dockerfile: infra/docker/service.Dockerfile, target: generation}
+    container_name: lmqa-generation-svc
+    ports: ["127.0.0.1:18003:8003"]
+    networks: [data, stores]
+    volumes:
+      - trust:/app/data/trust:ro
+
+  citation-validator-svc:
+    <<: *service
+    build: {context: ., dockerfile: infra/docker/service.Dockerfile, target: citation_validator}
+    container_name: lmqa-citation-validator-svc
+    ports: ["127.0.0.1:18004:8004"]
+    networks: [data, stores]
+    volumes:
+      - trust:/app/data/trust:ro
+
+  audit-svc:
+    <<: *service
+    build: {context: ., dockerfile: infra/docker/service.Dockerfile, target: audit}
+    container_name: lmqa-audit-svc
+    ports: ["127.0.0.1:18007:8007"]
+    networks: [data, stores]
+    volumes:
+      - trust:/app/data/trust:ro
+
+  ops-svc:
+    <<: *service
+    build: {context: ., dockerfile: infra/docker/service.Dockerfile, target: ops}
+    container_name: lmqa-ops-svc
+    ports: ["127.0.0.1:18006:8006"]
+    networks: [ops, stores]
+    volumes:
+      - trust:/app/data/trust:ro
+
+volumes:
+  trust:  # the gateway publishes the context-token trust bundle here; the other services mount it read-only
+
+# The §4.7 allowed-call table at the network layer, standing in for Kubernetes network policies (Q-02). Services join
+# only the networks they need. `stores` is declared in compose.yaml (the store containers live there).
+networks:
+  edge:
+  control:
+  data:
+  ops:

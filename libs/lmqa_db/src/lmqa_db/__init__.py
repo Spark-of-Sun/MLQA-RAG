@@ -3,7 +3,15 @@ only ways to run statements at runtime (10.3). `connect_role` is the direct conn
 
 from lmqa_db.database import Database, Row, Scope
 from lmqa_db.direct import connect_role, dsn
-from lmqa_db.pool import SERVICE_ROLES, Claims, MissingContextError, connect, scoped
+from lmqa_db.pool import (
+    SERVICE_ROLES,
+    Claims,
+    MissingContextError,
+    connect,
+    connect_router,
+    scoped,
+    scoped_context,
+)
 from lmqa_db.service import (
     BootSelfTestError,
     OrgRouter,
@@ -26,6 +34,8 @@ __all__ = [
     "StalePrincipalError",
     "connect",
     "connect_role",
+    "connect_router",
     "dsn",
     "scoped",
+    "scoped_context",
 ]

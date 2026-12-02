@@ -3,9 +3,11 @@
 import { ClipboardCheck } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 
-import { Alert, Button, EmptyState, Modal, PageHeader, Spinner, StatusBadge } from "@/components/ui";
+import { Button, ConfirmButton, EmptyState, ErrorAlert, Modal, PageHeader, Spinner, StatusBadge } from "@/components/ui";
+import { Label, Textarea } from "@/components/ui/input";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { LocalTime } from "@/components/local-time";
-import { api, errorMessage } from "@/lib/api-client";
+import { api, failure, type Failure } from "@/lib/api-client";
 
 interface ReviewRow {
   id: string;
@@ -25,15 +27,15 @@ const KIND_LABEL: Record<string, string> = {
 
 export function Reviews() {
   const [rows, setRows] = useState<ReviewRow[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | Failure | null>(null);
   const [closing, setClosing] = useState<ReviewRow | null>(null);
   const [outcome, setOutcome] = useState("");
 
   const load = useCallback(async () => {
     try {
-      setRows(await api.get<ReviewRow[]>("reviews"));
+      setRows(await api.get<ReviewRow[]>("workspace/review-queue"));
     } catch (e) {
-      setError(errorMessage(e));
+      setError(failure(e));
     }
   }, []);
   useEffect(() => { void load(); }, [load]);
@@ -41,12 +43,23 @@ export function Reviews() {
   async function close() {
     if (!closing) return;
     try {
-      await api.post(`reviews/${closing.id}/close`, { outcome });
+      await api.post(`workspace/review-queue/${closing.id}/close`, { outcome });
       setClosing(null);
       setOutcome("");
       await load();
     } catch (e) {
-      setError(errorMessage(e));
+      setError(failure(e));
+    }
+  }
+
+  // An emergency access still running can be ended from its review item (`subject_id` is the access exception).
+  async function revoke(r: ReviewRow) {
+    setError(null);
+    try {
+      await api.post(`access/emergency/${r.subject_id}/end`);
+      await load();
+    } catch (e) {
+      setError(failure(e));
     }
   }
 
@@ -54,29 +67,33 @@ export function Reviews() {
   return (
     <div>
       <PageHeader title="Review queue" subtitle="Every emergency access must be reviewed within 72 hours; overdue items alert at 48 and 72 hours." />
-      {error && <Alert>{error}</Alert>}
+      {error && <ErrorAlert error={error} />}
       {rows === null ? <Spinner label="Loading reviews" /> : rows.length === 0 ? (
         <EmptyState icon={<ClipboardCheck aria-hidden />} title="Nothing to review" />
       ) : (
-        <table className="mt-4 w-full text-sm">
-          <thead><tr className="text-left text-ink-500"><th className="py-2">Item</th><th>Opened</th><th>Due</th><th>State</th><th /></tr></thead>
-          <tbody>
+        <Table className="mt-4">
+          <TableHeader><TableRow><TableHead>Item</TableHead><TableHead>Opened</TableHead><TableHead>Due</TableHead><TableHead>State</TableHead><TableHead /></TableRow></TableHeader>
+          <TableBody>
             {rows.map((r) => (
-              <tr key={r.id} className="border-t border-ink-100">
-                <td className="py-2">{KIND_LABEL[r.kind] ?? r.kind}</td>
-                <td><LocalTime iso={r.created_at} /></td>
-                <td className={overdue(r) ? "font-medium text-rose-700" : ""}><LocalTime iso={r.due_at} />{overdue(r) ? " (overdue)" : ""}</td>
-                <td><StatusBadge status={r.state} /></td>
-                <td className="text-right">{r.state === "open" && <Button variant="secondary" onClick={() => { setClosing(r); }}>Close</Button>}</td>
-              </tr>
+              <TableRow key={r.id}>
+                <TableCell>{KIND_LABEL[r.kind] ?? r.kind}</TableCell>
+                <TableCell><LocalTime iso={r.created_at} /></TableCell>
+                <TableCell className={overdue(r) ? "font-medium text-rose-700" : ""}><LocalTime iso={r.due_at} />{overdue(r) ? " (overdue)" : ""}</TableCell>
+                <TableCell><StatusBadge status={r.state} /></TableCell>
+                <TableCell className="space-x-1 text-right whitespace-nowrap">
+                  {r.state === "open" && r.kind === "emergency_access" &&
+                    <ConfirmButton label="End access" onConfirm={() => revoke(r)} />}
+                  {r.state === "open" && <Button variant="secondary" onClick={() => { setClosing(r); }}>Close</Button>}
+                </TableCell>
+              </TableRow>
             ))}
-          </tbody>
-        </table>
+          </TableBody>
+        </Table>
       )}
       {closing && (
         <Modal title={`Close: ${KIND_LABEL[closing.kind] ?? closing.kind}`} onClose={() => { setClosing(null); }}>
-          <label className="block text-sm font-medium text-ink-700" htmlFor="review-outcome">Outcome</label>
-          <textarea id="review-outcome" className="mt-1 w-full rounded-md border border-ink-200 p-2 text-sm" rows={4}
+          <Label className="block" htmlFor="review-outcome">Outcome</Label>
+          <Textarea id="review-outcome" className="mt-1" rows={4}
             value={outcome} maxLength={2000} onChange={(e) => { setOutcome(e.target.value); }} />
           <Button className="mt-3" disabled={outcome.trim().length < 3} onClick={() => void close()}>Record and close</Button>
         </Modal>

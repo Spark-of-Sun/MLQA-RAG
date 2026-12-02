@@ -4,9 +4,10 @@ import { ChevronDown, ChevronRight, ExternalLink, History, RotateCcw, Search, Sh
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { Alert, Badge, Button, Card, EmptyState, PageHeader, Spinner } from "@/components/ui";
+import { ExportButton } from "@/components/audit/export-button";
+import { Alert, Badge, Button, Card, EmptyState, ErrorAlert, PageHeader, Spinner } from "@/components/ui";
 import { LocalTime } from "@/components/local-time";
-import { api, errorMessage } from "@/lib/api-client";
+import { api, failure, type Failure } from "@/lib/api-client";
 import { EMPTY_FILTERS, type AuditFilters } from "@/lib/audit-filters";
 import type { AdminRow, AuditEvent, ChainCheck, MemberRow, Role } from "@/lib/types";
 
@@ -74,6 +75,8 @@ const PAGE = 50;
 // Each view reads one hash chain: Super Admins the organization's, admins and members their workspace's. Events are
 // numbered by their position in that chain (`seq`); `id` is a database key shared by every organization.
 const CHAIN: Record<Role, string> = { super_admin: "organization", admin: "workspace", tenant: "workspace" };
+// One audit route per audience (§15.4, §15.6, §15.7); the gateway scopes each to its role.
+const AUDIT_PATH: Record<Role, string> = { super_admin: "org/audit", admin: "workspace/audit", tenant: "audit/me" };
 
 function categoryOf(role: Role, action: string): Section | undefined {
   return SECTIONS[role].find((s) => s.prefixes?.some((p) => action.startsWith(p)));
@@ -148,7 +151,7 @@ export function AuditLog({ role, initial, chats }: { role: Role; initial: AuditF
   const [people, setPeople] = useState<{ id: string; label: string }[]>([]);
   const [verify, setVerify] = useState<ChainCheck | null>(null);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | Failure | null>(null);
   const request = useRef(0);
 
   const section: Section = sections.find((s) => s.key === filters.category) ?? sections[0]!;
@@ -165,17 +168,17 @@ export function AuditLog({ role, initial, chats }: { role: Role; initial: AuditF
     const id = ++request.current;
     if (before) setLoadingMore(true);
     try {
-      const page = await api.get<AuditEvent[]>(`audit?${toQuery(f, before)}`);
+      const page = await api.get<AuditEvent[]>(`${AUDIT_PATH[role]}?${toQuery(f, before)}`);
       if (id !== request.current) return; // a newer filter won
       setEvents((prev) => (before && prev ? [...prev, ...page] : page));
       setMore(page.length === PAGE);
       setError(null);
     } catch (e) {
-      if (id === request.current) setError(errorMessage(e));
+      if (id === request.current) setError(failure(e));
     } finally {
       setLoadingMore(false);
     }
-  }, []);
+  }, [role]);
 
   useEffect(() => {
     syncUrl(filters);
@@ -192,7 +195,7 @@ export function AuditLog({ role, initial, chats }: { role: Role; initial: AuditF
   useEffect(() => {
     if (role === "admin") {
       api
-        .get<MemberRow[]>("workspace/members")
+        .get<MemberRow[]>("workspace/tenants")
         .then((rows) => { setPeople(rows.map((r) => ({ id: r.user_id, label: r.name || r.email || "Member" }))); })
         .catch(() => { setPeople([]); });
     } else if (role === "super_admin") {
@@ -217,7 +220,7 @@ export function AuditLog({ role, initial, chats }: { role: Role; initial: AuditF
     try {
       setVerify(await api.get<ChainCheck>("audit/verify"));
     } catch (e) {
-      setError(errorMessage(e));
+      setError(failure(e));
     } finally {
       setBusy(false);
     }
@@ -229,9 +232,12 @@ export function AuditLog({ role, initial, chats }: { role: Role; initial: AuditF
         title="Audit trail"
         subtitle="Every event is chained to the one before it by SHA-256, so any change to the history is detectable."
         actions={
-          <Button variant="secondary" busy={busy} onClick={runVerify}>
-            <ShieldCheck className="size-4" aria-hidden /> Verify hash chain
-          </Button>
+          <div className="flex items-start gap-2">
+            {role !== "super_admin" && <ExportButton />}
+            <Button variant="secondary" busy={busy} onClick={runVerify}>
+              <ShieldCheck className="size-4" aria-hidden /> Verify hash chain
+            </Button>
+          </div>
         }
       />
       {verify && (
@@ -328,7 +334,7 @@ export function AuditLog({ role, initial, chats }: { role: Role; initial: AuditF
 
       {error && (
         <div className="mb-4">
-          <Alert>{error}</Alert>
+          <ErrorAlert error={error} />
         </div>
       )}
       <Card>

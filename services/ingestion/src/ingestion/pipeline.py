@@ -33,7 +33,7 @@ from typing import Any
 import psycopg
 
 import lmqa_audit
-from ingestion.chunker import build_chunks, sha256_text
+from ingestion.chunker import build_chunks, count_tokens, sha256_text
 from ingestion.lifecycle import (
     OcrOutcome,
     Scanner,
@@ -93,6 +93,12 @@ CHUNK_INSERT = (
     " case when %(quarantined)s then ''::tsvector"
     " else strip(to_tsvector('simple', coalesce(%(section)s, '') || ' ' || %(text)s)) end)"
 )
+# The same insert with the chunk's document version (task 23.5: a reviewed OCR page creates version n + 1, R-42.4).
+CHUNK_INSERT_VERSIONED = (
+    CHUNK_INSERT.replace(" tsv, tsv_simple)", " tsv, tsv_simple, version)", 1)[:-1]
+    + ", %(version)s)"
+)
+MAX_CORRECTION_CHARS = 20_000
 MALWARE_MESSAGE = "The file was rejected by the malware scan and deleted."
 SCAN_UNAVAILABLE_MESSAGE = "The malware scan could not check the file. Upload it again later."
 
@@ -455,12 +461,17 @@ class Ingestor:
         self._store.delete(doc["object_key"])
         log.warning("document %s quarantined: %s", doc_id, signature)
 
-    def accept_ocr_review(self, doc_id: str, reviewer_id: str) -> int:
-        """The owner or an admin accepted the OCR text as it is (`ocr_review -> indexing -> indexed`, R-42.3).
+    def accept_ocr_review(  # noqa: C901, PLR0912 - one linear flow, like `run`
+        self, doc_id: str, reviewer_id: str, corrections: dict[str, str] | None = None
+    ) -> int:
+        """The owner or an admin reviewed the quarantined pages (`ocr_review -> indexing -> indexed`, R-42.3).
 
-        The caller has already checked that `reviewer_id` may review this document. The quarantined chunks are
-        embedded and written back with their full-text vectors; returns how many were released. Corrected text and
-        a `human_corrected` version (R-42.4) are not built yet."""
+        The caller has already checked that `reviewer_id` may review this document. Without `corrections` the OCR
+        text is accepted as it is: the quarantined chunks are embedded and written back with their full-text
+        vectors. With `corrections` (quarantined chunk ID -> corrected text) the reviewed chunks become document
+        version n + 1 with `text_source = human_corrected` (R-42.4, task 23.5): new chunk rows sealed for that
+        version, with the page range, character offsets and spans of the chunk they replace. Returns how many
+        chunks were released. Raises ValueError when a correction names a chunk that is not quarantined."""
         claims = self._uploader(doc_id)
         if claims is None:
             return 0
@@ -484,11 +495,24 @@ class Ingestor:
                 ).fetchall()
             ]
             for r in held:
-                scope = (doc["org_id"], doc["workspace_id"], doc["id"], str(r["id"]), 1)
+                scope = (
+                    doc["org_id"],
+                    doc["workspace_id"],
+                    doc["id"],
+                    str(r["id"]),
+                    int(r["version"] or 1),
+                )
                 r["text"] = self._keys.open(conn, Field.chunk("chunk.text", *scope), r["text_ct"])
                 r["section"] = self._keys.open(
                     conn, Field.chunk("chunk.section", *scope), r["section_ct"]
                 )
+        corrections = {str(k): v for k, v in (corrections or {}).items()}
+        if unknown := set(corrections) - {str(r["id"]) for r in held}:
+            raise ValueError(f"{len(unknown)} correction(s) name no quarantined chunk")
+        for r in held:
+            if (text := corrections.get(str(r["id"]))) is not None:
+                r["text"] = text
+        new_version = int(doc["current_version"] or 1) + 1 if corrections else None
         model: str | None = None
         vectors: list[list[float]] = []
         if held:
@@ -504,19 +528,57 @@ class Ingestor:
             rows = []
             for r, v in zip(held, vectors, strict=True):
                 conn.execute("delete from chunks where id = %s", [r["id"]])
-                rows.append(
-                    {
-                        **{k: r[k] for k in _REINSERT},
-                        "spans": json.dumps(r["spans"]) if r["spans"] is not None else None,
-                        "text": r["text"] or "",
-                        "embedding": vector_literal(v),
-                        "embedding_model": model,
-                        "quarantined": False,
-                    }
-                )
+                row = {
+                    **{k: r[k] for k in _REINSERT},
+                    "spans": json.dumps(r["spans"]) if r["spans"] is not None else None,
+                    "text": r["text"] or "",
+                    "embedding": vector_literal(v),
+                    "embedding_model": model,
+                    "quarantined": False,
+                    "version": int(r["version"] or 1),
+                }
+                if new_version is not None:
+                    # A new chunk row of version n + 1 (chunks never change, R-43.2): new ID, text sealed for that
+                    # version, offsets, pages and spans copied from the quarantined chunk it replaces.
+                    chunk_id = str(uuid.uuid4())
+                    scope = (doc["org_id"], doc["workspace_id"], doc["id"], chunk_id, new_version)
+                    row.update(
+                        {
+                            "id": chunk_id,
+                            "version": new_version,
+                            "section_ct": self._keys.seal(
+                                conn, Field.chunk("chunk.section", *scope), r["section"]
+                            ),
+                            "text_ct": self._keys.seal(
+                                conn, Field.chunk("chunk.text", *scope), r["text"] or ""
+                            ),
+                            "text_sha256": sha256_text(r["text"] or ""),
+                            "token_count": count_tokens(r["text"] or ""),
+                        }
+                    )
+                rows.append(row)
             if rows:
                 with conn.cursor() as cur:
-                    cur.executemany(CHUNK_INSERT, rows)
+                    cur.executemany(CHUNK_INSERT_VERSIONED, rows)
+            if new_version is not None:
+                conn.execute(
+                    "insert into document_versions (org_id, workspace_id, document_id, version, text_source,"
+                    " object_key, ocr_min_confidence) values (%s, %s, %s, %s, 'human_corrected', %s, %s)",
+                    [
+                        doc["org_id"],
+                        doc["workspace_id"],
+                        doc_id,
+                        new_version,
+                        doc["object_key"],
+                        min(
+                            (r["ocr_confidence"] for r in held if r["ocr_confidence"] is not None),
+                            default=None,
+                        ),
+                    ],
+                )
+                conn.execute(
+                    "update documents set current_version = %s where id = %s", [new_version, doc_id]
+                )
             conn.execute(
                 "update documents set status = 'ready', updated_at = now() where id = %s", [doc_id]
             )
@@ -530,7 +592,13 @@ class Ingestor:
                 action="document.ocr_reviewed",
                 target_type="document",
                 target_id=doc_id,
-                payload={"released_chunks": len(rows), "embedding_model": model},
+                payload={
+                    "released_chunks": len(rows),
+                    "corrected_chunks": len(corrections),
+                    "version": new_version or int(doc["current_version"] or 1),
+                    "text_source": "human_corrected" if new_version is not None else "ocr",
+                    "embedding_model": model,
+                },
             )
         return len(rows)
 

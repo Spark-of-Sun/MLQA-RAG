@@ -1,0 +1,14 @@
+# Build context of infra/docker/service.Dockerfile (BuildKit reads <Dockerfile>.dockerignore). Allow-list: only what
+# the image copies is sent to the builder, never .env*, data/, sessions or Terraform state.
+*
+!pyproject.toml
+!uv.lock
+!libs/
+!services/
+!contracts/
+!prompts/
+!db/
+!infra/keyguard/
+**/__pycache__
+**/.pytest_cache
+**/tests/

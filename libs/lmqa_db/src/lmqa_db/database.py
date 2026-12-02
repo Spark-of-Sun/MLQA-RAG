@@ -51,28 +51,42 @@ class Database:
         *,
         database: str | None = None,
         services: tuple[str, ...] = FACADE_SERVICES,
+        app_pool: bool = True,
     ) -> None:
         from lmqa_db.pool import connect
 
         db = database or settings.db_name
-        self._app = ConnectionPool(
-            settings.dsn("lmqa_app", database=db),
-            min_size=1,
-            max_size=8,
-            kwargs={"row_factory": dict_row},
-            open=False,
+        # app_pool=False: a split deployable that holds only its own role (KD-1) gets no lmqa_app pool, so it needs
+        # no LMQA_DB_APP_PASSWORD; `scoped()` and `ping()` are then unavailable.
+        self._app: ConnectionPool[psycopg.Connection[Row]] | None = (
+            ConnectionPool(
+                settings.dsn("lmqa_app", database=db),
+                min_size=1,
+                max_size=8,
+                kwargs={"row_factory": dict_row},
+                open=False,
+            )
+            if app_pool
+            else None
         )
         self._services: dict[str, ServiceDatabase] = {
             name: connect(name, settings, database=db) for name in services
         }
 
+    def _app_pool(self) -> ConnectionPool[psycopg.Connection[Row]]:
+        if self._app is None:
+            raise RuntimeError("this Database was built without the lmqa_app pool")
+        return self._app
+
     def open(self) -> None:
-        self._app.open(wait=True, timeout=10)
+        if self._app is not None:
+            self._app.open(wait=True, timeout=10)
         for pool in self._services.values():
             pool.open()  # runs the boot self-test (G1.3): a role that can bypass RLS refuses to start
 
     def close(self) -> None:
-        self._app.close()
+        if self._app is not None:
+            self._app.close()
         for pool in self._services.values():
             pool.close()
 
@@ -90,11 +104,11 @@ class Database:
             yield conn
 
     def ping(self) -> None:
-        with self._app.connection() as conn:
+        with self._app_pool().connection() as conn:
             conn.execute("select 1")
 
     @contextmanager
     def scoped(self, user_id: str) -> Iterator[Scope]:
-        with self._app.connection() as conn, conn.transaction():
+        with self._app_pool().connection() as conn, conn.transaction():
             conn.execute("select set_config('app.user_id', %s, true)", [str(user_id)])
             yield Scope(conn, str(user_id))

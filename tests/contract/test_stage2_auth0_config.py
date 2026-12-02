@@ -132,11 +132,13 @@ def test_identity_m2m_grant_equals_the_identity_service_scopes() -> None:
 
 
 def test_only_the_identity_service_reads_management_api_credentials() -> None:
+    # The configuration catalog (R-99) lists every setting NAME, these included, and never reads their values.
+    catalog = "libs/lmqa_models/src/lmqa_models/catalog.py"
     readers = sorted(
         str(p.relative_to(ROOT))
         for top in ("services", "libs")
         for p in (ROOT / top).rglob("*.py")
-        if "AUTH0_M2M_" in p.read_text(encoding="utf-8")
+        if "AUTH0_M2M_" in p.read_text(encoding="utf-8") and str(p.relative_to(ROOT)) != catalog
     )
     assert readers, "expected the identity service to read AUTH0_M2M_*"
     assert all(Path(r).parts[:2] == ("services", "identity") for r in readers), readers

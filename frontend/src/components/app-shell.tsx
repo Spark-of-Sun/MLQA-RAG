@@ -7,23 +7,23 @@ import type { ReactNode } from "react";
 
 import { Logo } from "@/components/logo";
 import { ThemeSwitch } from "@/components/theme-switch";
-import type { Feature } from "@/lib/features";
+import { capabilitiesOf, type Capability } from "@/lib/capabilities";
 import { featuresOf } from "@/lib/features";
 import { BRAND, ROLE_LABEL } from "@/lib/format";
-import type { Me, Role } from "@/lib/types";
+import type { Me } from "@/lib/types";
 
-// Hidden menu items are convenience, not control: the gateway answers 404 for routes a role does not have.
-const NAV: { href: string; label: string; icon: typeof FileText; roles: Role[]; feature?: Feature }[] = [
-  { href: "/chat", label: "Ask", icon: MessageSquareText, roles: ["admin", "tenant"] },
-  { href: "/library", label: "Library", icon: FileText, roles: ["admin", "tenant"] },
-  { href: "/manage-tenants", label: "Manage members", icon: Users, roles: ["admin"] },
-  { href: "/manage-admins", label: "Manage admins", icon: UserCog, roles: ["super_admin"] },
-  { href: "/matters", label: "Matters and walls", icon: Briefcase, roles: ["admin"], feature: "matters_walls_tiers" },
-  { href: "/reviews", label: "Review queue", icon: ClipboardCheck, roles: ["admin"], feature: "matters_walls_tiers" },
-  { href: "/governance", label: "Governance", icon: Scale, roles: ["admin"], feature: "governance_requests" },
-  { href: "/org-governance", label: "Governance", icon: Scale, roles: ["super_admin"], feature: "governance_requests" },
-  { href: "/audit", label: "Audit trail", icon: History, roles: ["super_admin", "admin", "tenant"] },
-  { href: "/profile", label: "Profile", icon: CircleUserRound, roles: ["super_admin", "admin", "tenant"], feature: "profiles" },
+// Hidden menu items are convenience, not control: the gateway answers 404 for routes a role does not have. Which
+// items show comes from the gateway-resolved capabilities (lib/capabilities.ts), as the route guards do.
+const NAV: { href: string; label: string; icon: typeof FileText; capability: Capability }[] = [
+  { href: "/chat", label: "Ask", icon: MessageSquareText, capability: "chat" },
+  { href: "/library", label: "Library", icon: FileText, capability: "library" },
+  { href: "/manage-tenants", label: "Manage members", icon: Users, capability: "manage_tenants" },
+  { href: "/manage-admins", label: "Manage admins", icon: UserCog, capability: "manage_admins" },
+  { href: "/walls", label: "Matters and walls", icon: Briefcase, capability: "walls" },
+  { href: "/review", label: "Review queue", icon: ClipboardCheck, capability: "review" },
+  { href: "/governance", label: "Governance", icon: Scale, capability: "org_governance" },
+  { href: "/audit", label: "Audit trail", icon: History, capability: "audit" },
+  { href: "/profile", label: "Profile", icon: CircleUserRound, capability: "profile" },
 ];
 
 export function AppShell({ me, children }: { me: Me; children: ReactNode }) {
@@ -34,7 +34,8 @@ export function AppShell({ me, children }: { me: Me; children: ReactNode }) {
   // Frozen MVP-only features (DEV-21): the public site with its docs, and the Profile page.
   const site = enabled.has("public_site");
   const profiles = enabled.has("profiles");
-  const items = NAV.filter((n) => n.roles.includes(m.role) && (!n.feature || enabled.has(n.feature)));
+  const capabilities = capabilitiesOf(me);
+  const items = NAV.filter((n) => capabilities.has(n.capability));
   const current = items.find((n) => pathname === n.href || pathname.startsWith(`${n.href}/`));
   const who = me.user.name || me.user.email || "Signed in";
   return (

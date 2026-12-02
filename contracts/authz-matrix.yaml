@@ -1,20 +1,24 @@
 # Role x route allow-list (blueprint 5.2, 5.3, 15, 17.1). The gateway builds its route guard from this file and
-# refuses to start if a route exists in code but not here, or here but not in code (G3.6 drift check).
+# refuses to start if a route exists in code but not here, or here but not in code, or if the routes in code and
+# contracts/openapi/gateway.json disagree (G3.6 drift check, R-2.3). Paths follow §15 (task 7.8, DEV-26); the few
+# routes §15 does not name are marked "not in §15" and kept for the MVP screens that use them.
 #
 # roles:
 #   authenticated  any valid Auth0 user, with or without a membership (onboarding)
 #   super_admin    organization owner: control plane only, never documents or questions
 #   admin          one workspace: manages its tenants, uploads, asks
 #   tenant         member of one workspace
-# A role not listed for a route gets 404, so the route's existence is not revealed. Listed roles whose
-# membership is pending or suspended get 403 `membership_not_active`.
+# Status codes (R-2.2, R-2.7, R-2.8, Q-24, Q-25): a role not listed for a route, a disabled feature's route and an
+# ID outside the caller's scope all get the 404 a path with no route gets, so neither the route nor the resource is
+# revealed. Listed roles whose membership is pending or suspended get 403 `membership_not_active` (pending Q-24).
+# System-level refusals (no vector filter can be built for the principal) get 403 (R-35, pending Q-25).
 #
 # Step-up (R-2.5, R-24, design 8.7, DEV-29): a route with `step_up: true` (or, for routes with an `{action}` path
 # parameter, one of `step_up_actions`) runs only when the verified token's `auth_time` is at most `max_age` seconds
 # old and its `<ns>/auth_strength` is at least the caller's role strength below (names: lmqa_auth.strength).
 # Otherwise the Gateway answers 401 with an RFC 9470 challenge carrying the required strength and max_age.
-# Admin "removal" is `suspend` (contracts/state-machines.yaml has no remove action); `reactivate` restores access
-# like `approve`, so it steps up too. Rejecting a pending request grants nothing and needs no step-up.
+# Removal is `DELETE` on the membership (§15.4, §15.6; the state machine's `remove` action). `reactivate` restores
+# access like `approve`, so it steps up too. Rejecting a pending request grants nothing and needs no step-up.
 version: 1
 step_up:
   max_age: 300
@@ -23,76 +27,143 @@ step_up:
     admin: webauthn_mfa
     tenant: otp_mfa
 routes:
-  - { method: GET,    path: /v1/health,                               roles: [public] }
+  - { method: GET,    path: /v1/health,                               roles: [public] }   # liveness only (DEV-39)
+  - { method: GET,    path: /v1/ready,                                roles: [public] }   # not in §15: readiness, 200 or 503 with no detail (R-34)
+  - { method: GET,    path: /v1/site,                                 roles: [public] }   # not in §15: the public_site flag for signed-out visitors (DEV-21)
   - { method: GET,    path: /v1/me,                                   roles: [authenticated] }
 
-  # Profile: everyone edits their own; an admin reads members' profiles through Manage Members.
+  # Profile (not in §15): everyone edits their own; an admin reads members' profiles through Manage Members.
   # Frozen MVP-only feature (DEV-21, pending Q-04): 404 while `profiles` is off.
   - { method: GET,    path: /v1/profile,                              roles: [super_admin, admin, tenant], feature: profiles }
   - { method: PATCH,  path: /v1/profile,                              roles: [super_admin, admin, tenant], feature: profiles }
 
-  # onboarding (blueprint 7)
+  # onboarding (§15.2, blueprint 7)
   - { method: POST,   path: /v1/onboarding/organization,              roles: [authenticated] }
   - { method: POST,   path: /v1/onboarding/join-admin,                roles: [authenticated] }
-  - { method: POST,   path: /v1/onboarding/preview-tenant,            roles: [authenticated] }
+  - { method: POST,   path: /v1/onboarding/join-tenant/preview,       roles: [authenticated] }
   - { method: POST,   path: /v1/onboarding/join-tenant,               roles: [authenticated] }
-  - { method: DELETE, path: /v1/onboarding/request,                   roles: [authenticated] }
+  - { method: DELETE, path: /v1/onboarding/request,                   roles: [authenticated] }   # not in §15: withdraw a pending request
 
-  # Super Admin: Manage Admins and the Organization Code
+  # Super Admin (§15.4): Manage Admins, the Organization Code and the organization audit
   - { method: GET,    path: /v1/org/admins,                           roles: [super_admin] }
-  - { method: POST,   path: "/v1/org/admins/{membership_id}/{action}", roles: [super_admin], step_up_actions: [approve, suspend, reactivate, remove] }
-  - { method: GET,    path: /v1/org/code,                             roles: [super_admin] }
+  - { method: POST,   path: "/v1/org/admins/{membership_id}/{action}", roles: [super_admin], step_up_actions: [approve, suspend, reactivate] }
+  - { method: DELETE, path: "/v1/org/admins/{membership_id}",         roles: [super_admin], step_up: true }
+  - { method: GET,    path: /v1/org/code,                             roles: [super_admin] }   # not in §15: lookup ID, dates and uses, never the code
   - { method: POST,   path: /v1/org/code,                             roles: [super_admin], step_up: true }
+  - { method: POST,   path: /v1/org/code/rotate,                      roles: [super_admin], step_up: true }
+  - { method: GET,    path: /v1/org/audit,                            roles: [super_admin] }
 
-  # Admin: Manage Tenants and the Admin Code
-  - { method: GET,    path: /v1/workspace/members,                    roles: [admin] }
-  - { method: POST,   path: "/v1/workspace/members/{membership_id}/{action}", roles: [admin], step_up_actions: [suspend, remove] }
-  - { method: GET,    path: /v1/workspace/code,                       roles: [admin] }
+  # Admin (§15.6): Manage Tenants, the Admin Code and the workspace audit
+  - { method: GET,    path: /v1/workspace/tenants,                    roles: [admin] }
+  - { method: POST,   path: "/v1/workspace/tenants/{membership_id}/{action}", roles: [admin], step_up_actions: [suspend] }
+  - { method: DELETE, path: "/v1/workspace/tenants/{membership_id}",  roles: [admin], step_up: true }
+  - { method: GET,    path: /v1/workspace/code,                       roles: [admin] }   # not in §15: lookup ID, dates and uses, never the code
   - { method: POST,   path: /v1/workspace/code,                       roles: [admin], step_up: true }
+  - { method: POST,   path: /v1/workspace/code/rotate,                roles: [admin], step_up: true }
+  - { method: GET,    path: /v1/workspace/audit,                      roles: [admin] }
 
-  # Documents and questions: data plane, no route for the Super Admin (blueprint 5.3)
+  # Documents and questions (§15.7): data plane, no route for the Super Admin (blueprint 5.3)
   - { method: GET,    path: /v1/documents,                            roles: [admin, tenant] }
-  - { method: POST,   path: /v1/documents,                            roles: [admin, tenant] }
+  - { method: POST,   path: /v1/documents,                            roles: [admin, tenant] }   # not in §15: one-step upload (DEV-22)
   # Two-step presigned upload owned by ingestion (task 9.3, R-41.1, R-41.2, DEV-22). With `object_store` on, the
   # one-step POST above answers 404 and the Gateway never receives file bytes.
   - { method: POST,   path: /v1/documents/uploads,                    roles: [admin, tenant], feature: object_store }
   - { method: POST,   path: "/v1/documents/{doc_id}/complete",        roles: [admin, tenant], feature: object_store }
   - { method: GET,    path: "/v1/documents/{doc_id}",                 roles: [admin, tenant] }
   - { method: DELETE, path: "/v1/documents/{doc_id}",                 roles: [admin, tenant] }
-  - { method: POST,   path: /v1/queries,                              roles: [admin, tenant] }
-  - { method: GET,    path: "/v1/queries/{query_id}",                 roles: [admin, tenant] }
+  - { method: POST,   path: /v1/query,                                roles: [admin, tenant] }   # buffered JSON while `sentence_streaming` is off
+  - { method: GET,    path: "/v1/query/{query_id}",                   roles: [admin, tenant] }   # not in §15: reopen a stored answer
 
-  # Chats: private to their author under RLS; admins cannot read members' chats.
+  # Chats (not in §15): private to their author under RLS; admins cannot read members' chats.
   # Frozen MVP-only feature (DEV-21, pending Q-04 and Q-39): 404 while `chats` is off.
   - { method: GET,    path: /v1/conversations,                        roles: [admin, tenant], feature: chats }
   - { method: GET,    path: "/v1/conversations/{conversation_id}",    roles: [admin, tenant], feature: chats }
   - { method: PATCH,  path: "/v1/conversations/{conversation_id}",    roles: [admin, tenant], feature: chats }
   - { method: DELETE, path: "/v1/conversations/{conversation_id}",    roles: [admin, tenant], feature: chats }
 
-  # Audit: content scoped by role (org-level / workspace / own); everyone can verify the hash chain
-  - { method: GET,    path: /v1/audit,                                roles: [super_admin, admin, tenant] }
+  # Own audit (§15.7); the org and workspace audits are above. Everyone can verify the hash chain (not in §15).
+  - { method: GET,    path: /v1/audit/me,                             roles: [admin, tenant] }
   - { method: GET,    path: /v1/audit/verify,                         roles: [super_admin, admin, tenant] }
 
   # --- production routes, each gated by a feature flag (contracts/features.toml): 404 while disabled ---------
-  # Sentence-gated streaming answers (blueprint 11.6, 17.3)
-  - { method: POST,   path: /v1/queries/stream,                       roles: [admin, tenant], feature: sentence_streaming }
+  # Sentence-gated streaming answers (blueprint 11.6, 17.3). §15 serves SSE on POST /v1/query; the stream keeps its
+  # own path until the buffered flow is retired (R-48).
+  - { method: POST,   path: /v1/query/stream,                         roles: [admin, tenant], feature: sentence_streaming }
 
-  # Governance requests (6.7): initiators and approvers are checked per kind by the identity service
-  - { method: GET,    path: /v1/governance,                           roles: [super_admin, admin], feature: governance_requests }
-  - { method: POST,   path: /v1/governance,                           roles: [super_admin, admin], feature: governance_requests, step_up: true }
-  - { method: POST,   path: "/v1/governance/{request_id}/{action}",   roles: [super_admin, admin], feature: governance_requests, step_up: true }
+  # Governance requests (§15.5, 6.7): initiators and approvers are checked per kind by the identity service
+  - { method: GET,    path: /v1/governance-requests,                  roles: [super_admin, admin], feature: governance_requests }
+  - { method: GET,    path: "/v1/governance-requests/{request_id}",   roles: [super_admin, admin], feature: governance_requests }
+  - { method: POST,   path: /v1/governance-requests,                  roles: [super_admin, admin], feature: governance_requests, step_up: true }
+  - { method: POST,   path: "/v1/governance-requests/{request_id}/{action}", roles: [super_admin, admin], feature: governance_requests, step_up: true }
 
-  # Matters, grants and walls (5.4 to 5.6): the admin of the workspace
+  # Matters, grants and walls (§15.6, 5.4 to 5.6): the admin of the workspace
   - { method: GET,    path: /v1/workspace/matters,                    roles: [admin], feature: matters_walls_tiers }
   - { method: POST,   path: /v1/workspace/matters,                    roles: [admin], feature: matters_walls_tiers }
-  - { method: POST,   path: "/v1/workspace/matters/{matter_id}/grants", roles: [admin], feature: matters_walls_tiers }
-  - { method: DELETE, path: "/v1/workspace/matters/{matter_id}/grants/{user_id}", roles: [admin], feature: matters_walls_tiers }
-  - { method: POST,   path: "/v1/workspace/matters/{matter_id}/walls", roles: [admin], feature: matters_walls_tiers }
+  - { method: PUT,    path: "/v1/workspace/tenants/{user_id}/grants", roles: [admin], feature: matters_walls_tiers }
+  - { method: POST,   path: /v1/workspace/walls,                      roles: [admin], feature: matters_walls_tiers }
 
-  # Emergency access (5.7) and break-glass (5.8)
-  - { method: POST,   path: /v1/emergency-access,                     roles: [tenant], feature: matters_walls_tiers }
-  - { method: DELETE, path: "/v1/emergency-access/{exception_id}",    roles: [admin], feature: matters_walls_tiers }
-  - { method: POST,   path: /v1/break-glass,                          roles: [admin], feature: matters_walls_tiers, step_up: true }
-  - { method: DELETE, path: "/v1/break-glass/{session_id}",           roles: [admin], feature: matters_walls_tiers }
-  - { method: GET,    path: /v1/reviews,                              roles: [admin], feature: matters_walls_tiers }
-  - { method: POST,   path: "/v1/reviews/{task_id}/close",            roles: [admin], feature: matters_walls_tiers }
+  # Emergency access (§15.7, 5.7), break-glass and the review queue (§15.6, 5.8)
+  - { method: POST,   path: /v1/access/emergency,                     roles: [tenant], feature: matters_walls_tiers }
+  - { method: POST,   path: "/v1/access/emergency/{exception_id}/end", roles: [admin, tenant], feature: matters_walls_tiers }   # tenant: own only (task 23.4)
+  - { method: POST,   path: /v1/workspace/break-glass,                roles: [admin], feature: matters_walls_tiers, step_up: true }
+  - { method: POST,   path: "/v1/workspace/break-glass/{session_id}/end", roles: [admin], feature: matters_walls_tiers }
+  - { method: GET,    path: /v1/workspace/review-queue,               roles: [admin], feature: matters_walls_tiers }
+  - { method: POST,   path: "/v1/workspace/review-queue/{task_id}/close", roles: [admin], feature: matters_walls_tiers }
+
+  # Task 23.4: workspace admin lists, matters and the admin drawer (§15.4, §15.6, §15.7)
+  - { method: GET,    path: /v1/workspace/walls,                      roles: [admin, super_admin], feature: matters_walls_tiers }   # super_admin (opaque rows of open wall_lift requests): not in §15
+  - { method: GET,    path: /v1/workspace/break-glass,                roles: [admin], feature: matters_walls_tiers }
+  - { method: GET,    path: "/v1/workspace/matters/{matter_id}",      roles: [admin], feature: matters_walls_tiers }
+  - { method: PATCH,  path: "/v1/workspace/matters/{matter_id}",      roles: [admin], feature: matters_walls_tiers }
+  - { method: DELETE, path: "/v1/workspace/matters/{matter_id}",      roles: [admin], feature: matters_walls_tiers }
+  - { method: GET,    path: /v1/access/emergency,                     roles: [admin, tenant], feature: matters_walls_tiers }
+  - { method: GET,    path: "/v1/org/admins/{membership_id}",         roles: [super_admin] }
+
+  # Task 23.3: account authenticators, onboarding status and sign out everywhere (§15.2, §15.3; R-20.4, R-23, R-71)
+  - { method: GET,    path: /v1/me/authenticators,                    roles: [authenticated], feature: auth0_organizations }   # count and types only, synced read-only from Auth0
+  - { method: GET,    path: /v1/onboarding/status,                    roles: [authenticated], feature: auth0_organizations }   # states only, polled by the awaiting-approval page
+  - { method: POST,   path: /v1/me/sessions/revoke,                   roles: [super_admin, admin, tenant], feature: server_side_sessions }   # not in §15: "sign out everywhere"
+
+  # Task 23.2: co-owner management (§15.4; R-1.9, R-15, R-72.1, R-72.2). Invite, read and remove: the primary Super
+  # Admin (identity refuses the co-owner). Accept: the invitee, who has no membership yet; the guard does not step up
+  # `authenticated` routes, so the route itself requires the super_admin strength within max_age (passkey).
+  - { method: GET,    path: /v1/org/co-owner,                         roles: [super_admin], feature: governance_requests }   # not in §15: state and dates only
+  - { method: POST,   path: /v1/org/co-owner/invite,                  roles: [super_admin], feature: governance_requests, step_up: true }
+  - { method: POST,   path: /v1/org/co-owner/accept,                  roles: [authenticated], feature: governance_requests, step_up: true }
+  - { method: DELETE, path: /v1/org/co-owner,                         roles: [super_admin], feature: governance_requests, step_up: true }
+
+  # Task 23.1: organization settings, workspaces and email-bound invites (§15.4; R-12, R-16, R-18.1, R-72.1). Not
+  # flag-gated, like the other Manage Admins routes; a `successor` invite answers 404 while governance_requests is off.
+  - { method: GET,    path: /v1/org,                                  roles: [super_admin] }
+  - { method: PATCH,  path: /v1/org/settings,                         roles: [super_admin], step_up: true }
+  - { method: GET,    path: /v1/org/workspaces,                       roles: [super_admin] }
+  - { method: GET,    path: "/v1/org/workspaces/{workspace}",         roles: [super_admin] }
+  - { method: POST,   path: /v1/org/invites,                          roles: [super_admin], step_up: true }
+
+  # Task 23.5: document controls and the holding queue (§15.6, §15.7; R-5.3, R-17.6, R-17.7, R-42.4, R-75.1). The
+  # owner or admin reviews OCR pages; only the owner patches; the download re-checks visibility under RLS. The holding
+  # queue is metadata only; reassign never opens the document; delete crypto-shreds the document key.
+  - { method: GET,    path: "/v1/documents/{doc_id}/pages/{page}",    roles: [admin, tenant], feature: malware_scan_ocr }   # not in §15: page image and quarantined text for OCR review
+  - { method: POST,   path: "/v1/documents/{doc_id}/ocr-review",      roles: [admin, tenant], feature: malware_scan_ocr }
+  - { method: PATCH,  path: "/v1/documents/{doc_id}",                 roles: [admin, tenant], feature: matters_walls_tiers }
+  - { method: GET,    path: "/v1/documents/{doc_id}/download",        roles: [admin, tenant] }
+  - { method: GET,    path: /v1/workspace/held-documents,             roles: [admin], feature: envelope_encryption }
+  - { method: POST,   path: "/v1/workspace/held-documents/{doc_id}/reassign", roles: [admin], feature: envelope_encryption }
+  - { method: DELETE, path: "/v1/workspace/held-documents/{doc_id}",  roles: [admin], feature: envelope_encryption, step_up: true }
+
+  # Task 23.6: quotas, workspace policy, operator access approvals, citations, exports and the grants preview (§15.4,
+  # §15.6, §15.7; R-4.1, R-43.3, R-43.4, R-62.4, R-64, R-67, R-81). Quotas, policy, citations and exports are not
+  # flag-gated, like the other Manage Admins, Admin Code and answer routes. Operator approvals follow operator_plane;
+  # the preview follows matters_walls_tiers. Approving operator access steps up; deny and revoke grant nothing.
+  - { method: PUT,    path: "/v1/org/admins/{membership_id}/quotas",  roles: [super_admin], step_up: true }
+  - { method: GET,    path: /v1/org/quotas,                           roles: [super_admin] }   # not in §15: ceiling and per-workspace usage
+  - { method: GET,    path: /v1/workspace/policy,                     roles: [admin] }
+  - { method: PATCH,  path: /v1/workspace/policy,                     roles: [admin], step_up: true }
+  - { method: GET,    path: /v1/workspace/operator-access-requests,   roles: [admin], feature: operator_plane }
+  - { method: POST,   path: "/v1/workspace/operator-access-requests/{request_id}/{action}", roles: [admin], feature: operator_plane, step_up_actions: [approve] }
+  - { method: GET,    path: /v1/org/operator-access-requests,         roles: [super_admin], feature: operator_plane }   # not in §15: control-plane metadata access
+  - { method: POST,   path: "/v1/org/operator-access-requests/{request_id}/{action}", roles: [super_admin], feature: operator_plane, step_up_actions: [approve] }   # not in §15
+  - { method: GET,    path: "/v1/citations/{request_id}/{alias}",     roles: [admin, tenant] }
+  - { method: POST,   path: /v1/exports,                              roles: [admin, tenant], step_up: true }
+  - { method: GET,    path: "/v1/exports/{export_id}",                roles: [admin, tenant] }   # not in §15: job state and the presigned download
+  - { method: POST,   path: "/v1/workspace/tenants/{user_id}/grants/preview", roles: [admin], feature: matters_walls_tiers }   # not in §15: counts and metadata only, no chunk text

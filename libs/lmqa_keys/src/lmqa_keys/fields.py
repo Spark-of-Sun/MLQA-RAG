@@ -41,6 +41,7 @@ WORKSPACE_PURPOSES = frozenset(
         "query.standalone_question",
         "query.result",
         "segment.text",
+        "stream.event",  # SSE resume buffer entries in Valkey, 10 minutes (R-48.10)
         "conversation.title",
     }
 )

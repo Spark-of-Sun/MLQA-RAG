@@ -1,5 +1,18 @@
 {
-  "pbtResults": {},
+  "pbtResults": {
+    "5.5 Write property test for code verification and rotation (mandatory, after all code)": {
+      "status": "passed",
+      "lastRunTimestamp": 1796171482590
+    },
+    "15.8 Write property test for gated release (mandatory, after all code)": {
+      "status": "passed",
+      "lastRunTimestamp": 1796171527935
+    },
+    "3.10 Write property test for RLS against the oracle (mandatory, after all code)": {
+      "status": "passed",
+      "lastRunTimestamp": 1796171705763
+    }
+  },
   "executionHistory": {
     "1.1 Tighten ruff and fix findings": [
       {
@@ -231,6 +244,16 @@
         "executionId": "a770ce61-2800-4009-8150-85802a5cf4ff",
         "chatSessionId": "sess_ccc34780-ba30-4434-83da-1ccd99d3d860",
         "timestamp": 1795388854234
+      },
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796162475190
+      },
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796163541310
       }
     ],
     "3.1 Apply migrations 0006 to 0008 as Alembic revisions and create the role model": [
@@ -453,6 +476,16 @@
         "executionId": "a770ce61-2800-4009-8150-85802a5cf4ff",
         "chatSessionId": "sess_ccc34780-ba30-4434-83da-1ccd99d3d860",
         "timestamp": 1795388855100
+      },
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796162475249
+      },
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796163550513
       }
     ],
     "5.1 Auth0 configuration as code in `infra/auth0`": [
@@ -613,6 +646,16 @@
         "executionId": "a770ce61-2800-4009-8150-85802a5cf4ff",
         "chatSessionId": "sess_ccc34780-ba30-4434-83da-1ccd99d3d860",
         "timestamp": 1795388856028
+      },
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796162475301
+      },
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796163555263
       }
     ],
     "7.1 Split the Gateway process into the nine deployables on Compose": [
@@ -620,6 +663,21 @@
         "executionId": "a770ce61-2800-4009-8150-85802a5cf4ff",
         "chatSessionId": "sess_ccc34780-ba30-4434-83da-1ccd99d3d860",
         "timestamp": 1795388856077
+      },
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796162475316
+      },
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796163580728
+      },
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796165079720
       }
     ],
     "7.2 Remove the `gateway` exclusion from the import-linter contract and add contracts: no Qdrant client outside `lmqa_vectorstore`, no generative LLM client in the Validator": [
@@ -627,6 +685,21 @@
         "executionId": "a770ce61-2800-4009-8150-85802a5cf4ff",
         "chatSessionId": "sess_ccc34780-ba30-4434-83da-1ccd99d3d860",
         "timestamp": 1795388856154
+      },
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796162475331
+      },
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796169230862
+      },
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796170638248
       }
     ],
     "7.3 Context tokens and signer certificates in `lmqa_auth`": [
@@ -668,6 +741,21 @@
         "executionId": "a770ce61-2800-4009-8150-85802a5cf4ff",
         "chatSessionId": "sess_ccc34780-ba30-4434-83da-1ccd99d3d860",
         "timestamp": 1795388856318
+      },
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796162475348
+      },
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796165085314
+      },
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796166485236
       }
     ],
     "7.8 §15 API paths": [
@@ -675,6 +763,21 @@
         "executionId": "a770ce61-2800-4009-8150-85802a5cf4ff",
         "chatSessionId": "sess_ccc34780-ba30-4434-83da-1ccd99d3d860",
         "timestamp": 1795388856359
+      },
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796162475363
+      },
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796167001050
+      },
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796167956948
       }
     ],
     "7.10 Valkey rate limits, hierarchical quotas (organization, workspace, user) and idempotency keys in the Gateway": [
@@ -709,6 +812,21 @@
         "executionId": "a770ce61-2800-4009-8150-85802a5cf4ff",
         "chatSessionId": "sess_ccc34780-ba30-4434-83da-1ccd99d3d860",
         "timestamp": 1795388856482
+      },
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796162475376
+      },
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796167975157
+      },
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796169223132
       }
     ],
     "7.15 Close Stage 3: enable Stage 3 flags, delete the in-process wiring, attest twice and advance `STAGE`": [
@@ -723,6 +841,21 @@
         "executionId": "a770ce61-2800-4009-8150-85802a5cf4ff",
         "chatSessionId": "sess_ccc34780-ba30-4434-83da-1ccd99d3d860",
         "timestamp": 1795388856706
+      },
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796162475408
+      },
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796170643787
+      },
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796171227773
       }
     ],
     "9.1 `lmqa_objectstore` S3 adapter (SeaweedFS locally) replacing local disk; per-document key encryption; quarantine prefix; `presign_put`, `get`, `promote`": [
@@ -866,6 +999,16 @@
         "executionId": "a770ce61-2800-4009-8150-85802a5cf4ff",
         "chatSessionId": "sess_ccc34780-ba30-4434-83da-1ccd99d3d860",
         "timestamp": 1795388857695
+      },
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796162475570
+      },
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796171232557
       }
     ],
     "11.1 `lmqa_vectorstore.build_filter(principal)` mirroring rules 1 to 8, always constraining `org_id` and `workspace_id`, excluding walled matters, raising `NoFilter`; the >256-grant fallback (pending Q-07)": [
@@ -924,6 +1067,16 @@
         "executionId": "a770ce61-2800-4009-8150-85802a5cf4ff",
         "chatSessionId": "sess_ccc34780-ba30-4434-83da-1ccd99d3d860",
         "timestamp": 1795388858011
+      },
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796162475626
+      },
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796171237409
       }
     ],
     "13.1 `[chunk_N]` citation tag formatter and parser as one shared module; prompt templates use aliases `chunk_1..n` (pending Q-12)": [
@@ -1038,6 +1191,16 @@
         "executionId": "a770ce61-2800-4009-8150-85802a5cf4ff",
         "chatSessionId": "sess_ccc34780-ba30-4434-83da-1ccd99d3d860",
         "timestamp": 1795388858604
+      },
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796162475672
+      },
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796171241294
       }
     ],
     "15.1 Validator V1 to V8 only (pending Q-13)": [
@@ -1106,6 +1269,21 @@
         "executionId": "a770ce61-2800-4009-8150-85802a5cf4ff",
         "chatSessionId": "sess_ccc34780-ba30-4434-83da-1ccd99d3d860",
         "timestamp": 1795388858898
+      },
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796162475730
+      },
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796167975461
+      },
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796169223235
       }
     ],
     "15.13 Close Stage 7: enable Stage 7 flags, delete whole-answer in-process validation, attest twice and advance `STAGE`": [
@@ -1120,6 +1298,16 @@
         "executionId": "a770ce61-2800-4009-8150-85802a5cf4ff",
         "chatSessionId": "sess_ccc34780-ba30-4434-83da-1ccd99d3d860",
         "timestamp": 1795388859026
+      },
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796162475759
+      },
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796171245097
       }
     ],
     "17.1 Replace custom SSE parsing with `eventsource-parser` (Q-17) and add a typed client from `openapi-typescript` plus `openapi-fetch`": [
@@ -1144,6 +1332,21 @@
         "executionId": "a770ce61-2800-4009-8150-85802a5cf4ff",
         "chatSessionId": "sess_ccc34780-ba30-4434-83da-1ccd99d3d860",
         "timestamp": 1795388859127
+      },
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796162475781
+      },
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796167976336
+      },
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796169223531
       }
     ],
     "17.3 Strict CSP without `unsafe-inline`, Trusted Types, no inline scripts; invite codes in the URL fragment; `Referrer-Policy: no-referrer`": [
@@ -1185,6 +1388,16 @@
         "executionId": "a770ce61-2800-4009-8150-85802a5cf4ff",
         "chatSessionId": "sess_ccc34780-ba30-4434-83da-1ccd99d3d860",
         "timestamp": 1795388859275
+      },
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796162475814
+      },
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796171248998
       }
     ],
     "19.1 Governance requests with two-person approval, step-up, waiting windows, expiry and sealing; KeyGuard as the only disable or destroy path": [
@@ -1192,6 +1405,21 @@
         "executionId": "a770ce61-2800-4009-8150-85802a5cf4ff",
         "chatSessionId": "sess_ccc34780-ba30-4434-83da-1ccd99d3d860",
         "timestamp": 1795388859366
+      },
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796162475841
+      },
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796167001250
+      },
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796167957006
       }
     ],
     "19.3 Successor transfer and owner recovery effects registered in `worker.build`": [
@@ -1199,6 +1427,21 @@
         "executionId": "a770ce61-2800-4009-8150-85802a5cf4ff",
         "chatSessionId": "sess_ccc34780-ba30-4434-83da-1ccd99d3d860",
         "timestamp": 1795388859426
+      },
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796162475864
+      },
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796167977071
+      },
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796169224038
       }
     ],
     "19.4 Ops service on its own ingress and identity provider: operator roles, JIT access types and limits, prohibitions, reaching identity only through the internal API": [
@@ -1206,6 +1449,21 @@
         "executionId": "a770ce61-2800-4009-8150-85802a5cf4ff",
         "chatSessionId": "sess_ccc34780-ba30-4434-83da-1ccd99d3d860",
         "timestamp": 1795388859546
+      },
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796162475886
+      },
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796167001555
+      },
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796167957179
       }
     ],
     "19.5 Audit service reads with read scopes; audit-anchor writes the hourly Merkle root of chain heads to the Object Lock bucket with inclusion proofs": [
@@ -1213,6 +1471,21 @@
         "executionId": "a770ce61-2800-4009-8150-85802a5cf4ff",
         "chatSessionId": "sess_ccc34780-ba30-4434-83da-1ccd99d3d860",
         "timestamp": 1795388859606
+      },
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796162475906
+      },
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796167003046
+      },
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796167958387
       }
     ],
     "19.7 Retention worker, shredding and tombstone ledger, organization destruction ritual, backup, restore and escrow drills as automated jobs": [
@@ -1220,6 +1493,21 @@
         "executionId": "a770ce61-2800-4009-8150-85802a5cf4ff",
         "chatSessionId": "sess_ccc34780-ba30-4434-83da-1ccd99d3d860",
         "timestamp": 1795388859730
+      },
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796162475923
+      },
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796169231617
+      },
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796170638405
       }
     ],
     "19.8 Detection signals and alert rules": [
@@ -1227,6 +1515,21 @@
         "executionId": "a770ce61-2800-4009-8150-85802a5cf4ff",
         "chatSessionId": "sess_ccc34780-ba30-4434-83da-1ccd99d3d860",
         "timestamp": 1795388859821
+      },
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796162475939
+      },
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796167977619
+      },
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796169224660
       }
     ],
     "19.10 Close Stage 9: enable Stage 9 flags, attest twice and advance `STAGE`": [
@@ -1241,6 +1544,16 @@
         "executionId": "a770ce61-2800-4009-8150-85802a5cf4ff",
         "chatSessionId": "sess_ccc34780-ba30-4434-83da-1ccd99d3d860",
         "timestamp": 1795388859880
+      },
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796162475970
+      },
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796171252589
       }
     ],
     "21.1 Isolation suite across every output channel (responses, SSE, cache, logs, audit, errors)": [
@@ -1276,6 +1589,21 @@
         "executionId": "a770ce61-2800-4009-8150-85802a5cf4ff",
         "chatSessionId": "sess_ccc34780-ba30-4434-83da-1ccd99d3d860",
         "timestamp": 1795388860082
+      },
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796162475984
+      },
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796167002359
+      },
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796167958719
       }
     ],
     "21.6 Close Stages 10 and 11: attest twice and advance `STAGE`": [
@@ -1290,6 +1618,355 @@
         "executionId": "a770ce61-2800-4009-8150-85802a5cf4ff",
         "chatSessionId": "sess_ccc34780-ba30-4434-83da-1ccd99d3d860",
         "timestamp": 1795388860244
+      },
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796162476014
+      },
+      {
+        "executionId": "f4c743a1-23e3-44da-880b-f91e29b9291c",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796210409190
+      },
+      {
+        "executionId": "f4c743a1-23e3-44da-880b-f91e29b9291c",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796210484358
+      },
+      {
+        "executionId": "3a123c38-f734-4b2e-85fc-59d3d0ff4781",
+        "chatSessionId": "sess_e0ca5e1b-dbd1-4ebc-ab03-8b845fe15489",
+        "timestamp": 1796210506010
+      }
+    ],
+    "0.1 Add the `FRONTEND_VERBOSE_ERRORS` setting and the error envelope shape": [
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796162475000
+      },
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796162496232
+      },
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796162626906
+      }
+    ],
+    "0.2 Make the gateway error envelope carry verbose detail, gated by the setting": [
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796162475025
+      },
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796162632001
+      },
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796163057259
+      }
+    ],
+    "0.3 Forward request ids and verbose errors through the BFF": [
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796162475042
+      },
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796162632636
+      },
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796163057686
+      }
+    ],
+    "0.4 Show exact errors in the UI when verbose is on": [
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796162475146
+      },
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796163062826
+      },
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796163518830
+      }
+    ],
+    "1.11 Close Stage 0: run the Stage 0 gate under `full`, record the attestation, keep `STAGE = 0` as the attested baseline (deferred)": [
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796162475170
+      }
+    ],
+    "3.10 Write property test for RLS against the oracle (mandatory, after all code)": [
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796162475206
+      },
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796171261004
+      },
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796171726938
+      }
+    ],
+    "3.20 Close Stage 1: enable Stage 1 flags, delete the replaced MVP access paths, attest twice and advance `STAGE` (deferred)": [
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796162475227
+      }
+    ],
+    "5.5 Write property test for code verification and rotation (mandatory, after all code)": [
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796162475264
+      },
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796171262020
+      },
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796171727918
+      }
+    ],
+    "5.17 Close Stage 2: enable Stage 2 flags, delete replaced MVP paths, attest twice and advance `STAGE` (deferred)": [
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796162475283
+      }
+    ],
+    "7.15 Close Stage 3: enable Stage 3 flags, delete the in-process wiring, attest twice and advance `STAGE` (deferred)": [
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796162475393
+      }
+    ],
+    "9.14 Close Stage 4: enable Stage 4 flags, delete the thread pool and local-disk paths, attest twice and advance `STAGE` (deferred)": [
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796162475459
+      }
+    ],
+    "11.6 Close Stage 5: enable Stage 5 flags, delete the pgvector request path, attest twice and advance `STAGE` (deferred)": [
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796162475607
+      }
+    ],
+    "13.11 Close Stage 6: enable Stage 6 flags, delete `[S1]` tags and estimated token counts, attest twice and advance `STAGE` (deferred)": [
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796162475658
+      }
+    ],
+    "15.8 Write property test for gated release (mandatory, after all code)": [
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796162475690
+      },
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796171262709
+      },
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796171728575
+      }
+    ],
+    "15.13 Close Stage 7: enable Stage 7 flags, delete whole-answer in-process validation, attest twice and advance `STAGE` (deferred)": [
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796162475744
+      }
+    ],
+    "17.5 Close Stage 8: enable Stage 8 flags, attest twice and advance `STAGE` (deferred)": [
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796162475799
+      }
+    ],
+    "19.10 Close Stage 9: enable Stage 9 flags, attest twice and advance `STAGE` (deferred)": [
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796162475956
+      }
+    ],
+    "21.6 Close Stages 10 and 11: attest twice and advance `STAGE` (deferred)": [
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796162476000
+      }
+    ],
+    "0. Verbose errors mode for local development": [
+      {
+        "executionId": "d9a78a59-c9cc-41d7-8207-bbfa5d90b3d6",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796163518845
+      }
+    ],
+    "23.1 Organization and invites": [
+      {
+        "executionId": "e6b4c07a-eac3-4407-85af-cba1cb20cacf",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796172823948
+      },
+      {
+        "executionId": "e6b4c07a-eac3-4407-85af-cba1cb20cacf",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796172829793
+      },
+      {
+        "executionId": "e6b4c07a-eac3-4407-85af-cba1cb20cacf",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796175216171
+      }
+    ],
+    "23.2 Co-owner management": [
+      {
+        "executionId": "e6b4c07a-eac3-4407-85af-cba1cb20cacf",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796172823987
+      },
+      {
+        "executionId": "e6b4c07a-eac3-4407-85af-cba1cb20cacf",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796172830750
+      },
+      {
+        "executionId": "e6b4c07a-eac3-4407-85af-cba1cb20cacf",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796175216407
+      }
+    ],
+    "23.3 Account: authenticators, sessions and onboarding status": [
+      {
+        "executionId": "e6b4c07a-eac3-4407-85af-cba1cb20cacf",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796172824011
+      },
+      {
+        "executionId": "e6b4c07a-eac3-4407-85af-cba1cb20cacf",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796172831841
+      },
+      {
+        "executionId": "e6b4c07a-eac3-4407-85af-cba1cb20cacf",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796175216894
+      }
+    ],
+    "23.4 Workspace admin lists: walls, break-glass, emergency access, admin drawer and reason field": [
+      {
+        "executionId": "e6b4c07a-eac3-4407-85af-cba1cb20cacf",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796172824026
+      },
+      {
+        "executionId": "e6b4c07a-eac3-4407-85af-cba1cb20cacf",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796172832751
+      },
+      {
+        "executionId": "e6b4c07a-eac3-4407-85af-cba1cb20cacf",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796175217892
+      }
+    ],
+    "23.5 Documents: OCR review, held documents and tier and matter controls": [
+      {
+        "executionId": "e6b4c07a-eac3-4407-85af-cba1cb20cacf",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796172824041
+      },
+      {
+        "executionId": "e6b4c07a-eac3-4407-85af-cba1cb20cacf",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796172833435
+      },
+      {
+        "executionId": "e6b4c07a-eac3-4407-85af-cba1cb20cacf",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796175218934
+      }
+    ],
+    "23.6 Remaining §15: quotas, workspace policy, operator access approvals, citations, exports and retrieval preview": [
+      {
+        "executionId": "e6b4c07a-eac3-4407-85af-cba1cb20cacf",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796172824057
+      },
+      {
+        "executionId": "e6b4c07a-eac3-4407-85af-cba1cb20cacf",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796175220133
+      },
+      {
+        "executionId": "e6b4c07a-eac3-4407-85af-cba1cb20cacf",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796176986606
+      }
+    ],
+    "23.7 Integration: contracts, generated types and build": [
+      {
+        "executionId": "e6b4c07a-eac3-4407-85af-cba1cb20cacf",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796172824077
+      },
+      {
+        "executionId": "e6b4c07a-eac3-4407-85af-cba1cb20cacf",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796176990979
+      },
+      {
+        "executionId": "e6b4c07a-eac3-4407-85af-cba1cb20cacf",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796178941353
+      }
+    ],
+    "23. Missing §15 endpoints and screens": [
+      {
+        "executionId": "e6b4c07a-eac3-4407-85af-cba1cb20cacf",
+        "chatSessionId": "sess_d154ddad-3edc-4935-b201-cb7e64445142",
+        "timestamp": 1796178941376
       }
     ]
   }

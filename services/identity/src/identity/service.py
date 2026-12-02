@@ -35,6 +35,7 @@ import lmqa_audit
 from identity.auth0_mgmt import Auth0Error, Auth0Management
 from identity.code_limits import CodeAttemptLimiter, LimiterUnavailable
 from identity.lifecycle import cascade_suspend_tenants, restore_cascade_suspended
+from identity.lists_api import check_reason
 from identity.saga import DATA_REGIONS, DEPLOYMENT_TYPES, OrganizationSaga, SagaResult
 from lmqa_db import Claims, Database, Row
 from lmqa_keys import Field, FieldCipher, KeyProviderError, field_cipher_from_settings
@@ -47,7 +48,7 @@ from lmqa_models.errors import (
     ServiceError,
     Unavailable,
 )
-from lmqa_models.principal import Membership, Principal
+from lmqa_models.principal import Membership, Principal, me_view, wire_status
 from lmqa_models.settings import ConfigError, Settings
 from lmqa_security import codes
 
@@ -78,11 +79,6 @@ MEMBERSHIP_SQL = """
     where m.user_id = %s and m.status in ('pending_approval', 'active', 'suspended')
     order by m.created_at desc limit 1
 """
-
-
-def wire_status(status: str) -> str:
-    """The membership state as the MVP API and frontend name it: section 6.2 `pending_approval` is `pending`."""
-    return "pending" if status == "pending_approval" else status
 
 
 def join_policy_allows(policy: str | None, domains: list[str] | None, email: str | None) -> bool:
@@ -341,35 +337,23 @@ class IdentityService:
             membership = _membership(conn.execute(MEMBERSHIP_SQL, [uid]).fetchone())
         return Principal(str(uid), sub, new_email, new_name, membership)
 
+    def lookup(self, sub: str) -> Principal | None:
+        """The principal for an Auth0 subject as the database holds it, read-only (no row is created or updated):
+        the identity deployable rebuilds its caller with this from the verified context token (task 7.6)."""
+        with self._db.as_service("identity", Claims(actor="identity:login")) as conn:
+            user = conn.execute(
+                "select id, email_ct, name_ct from users where auth0_sub = %s", [sub]
+            ).fetchone()
+            if user is None:
+                return None
+            current = self.keys.open_contact_row(conn, dict(user))
+            membership = _membership(conn.execute(MEMBERSHIP_SQL, [user["id"]]).fetchone())
+        return Principal(str(user["id"]), sub, current["email"], current["name"], membership)
+
     @staticmethod
     def me(p: Principal) -> dict[str, Any]:
-        m = p.membership
-        membership = None
-        if m is not None:
-            membership = {
-                "id": m.id,
-                "role": m.role,
-                "status": wire_status(m.status),
-                "active": m.active,
-                "organization": {
-                    "id": m.org_id,
-                    "name": m.org_name,
-                    "kind": m.org_kind,
-                    "status": m.org_status,
-                },
-                "workspace": None
-                if m.workspace_id is None
-                else {
-                    "id": m.workspace_id,
-                    "name": m.workspace_name,
-                    "status": m.workspace_status,
-                    "owner_linked_admin": m.owner_linked_admin,
-                },
-            }
-        return {
-            "user": {"id": p.user_id, "email": p.email, "name": p.name},
-            "membership": membership,
-        }
+        # lmqa_models.principal: the gateway edge builds the same view without importing identity.
+        return me_view(p)
 
     # ------------------------------------------------------------------ profile
     def profile(self, p: Principal) -> dict[str, Any]:
@@ -662,8 +646,10 @@ class IdentityService:
             return "expired"
         if row["uses"] >= row["max_uses"]:
             return "exhausted"
-        if row["org_status"] != "active" or (
-            kind == "admin" and row["workspace_status"] != "active"
+        if (
+            row["org_status"] != "active"
+            or (kind == "admin" and row["workspace_status"] != "active")
+            or (kind == "successor" and row["workspace_status"] != "frozen")  # R-18.1
         ):
             return "scope_inactive"
         return None
@@ -737,14 +723,26 @@ class IdentityService:
     def join_admin(
         self, p: Principal, ip: str, raw_code: str, workspace_name: str
     ) -> dict[str, Any]:
+        """An Organization Code, or an email-bound invite (task 23.1): kind `admin_invite` joins like an
+        Organization Code; kind `successor` (R-18.2) asks to take over its frozen workspace, so no workspace is
+        created and the name is ignored. An invite is accepted only when the caller's email matches its binding;
+        every refusal is the one `CodeInvalid`, with the true reason in the audit log only (R-16.8)."""
         self._require_no_membership(p)
-        name = _clean_name(workspace_name, "Workspace name")
         with self._db.as_service("identity", p) as conn:
-            row = self._redeem(conn, p, ip, raw_code, "org", consume=True)
-            ws = conn.execute(
-                "insert into workspaces (org_id, name, status) values (%s, %s, 'pending') returning id",
-                [row["org_id"], name],
-            ).fetchone()
+            kind = self._join_kind(conn, raw_code)
+            name = "" if kind == "successor" else _clean_name(workspace_name, "Workspace name")
+            row = self._redeem(conn, p, ip, raw_code, kind, consume=True)
+            self._check_invite(conn, p, ip, row, kind)
+            if kind == "successor":
+                ws = {"id": row["workspace_id"]}
+            else:
+                # New workspaces copy the organization's delivery defaults (PATCH /v1/org/settings).
+                ws = conn.execute(
+                    "insert into workspaces (org_id, name, status, delivery_mode, on_fail)"
+                    " select o.id, %s, 'pending', o.default_delivery_mode, o.default_on_fail"
+                    " from organizations o where o.id = %s returning id",
+                    [name, row["org_id"]],
+                ).fetchone()
             assert ws is not None
             try:
                 conn.execute(
@@ -753,19 +751,62 @@ class IdentityService:
                     [p.user_id, row["org_id"], ws["id"]],
                 )
             except psycopg.errors.UniqueViolation as exc:
+                if exc.diag.constraint_name == "memberships_one_admin_per_workspace":
+                    raise Conflict("This workspace still has an admin.") from exc
                 raise Conflict("You already have a membership.") from exc
             self._count_use(conn, row)
             lmqa_audit.append(
                 conn,
                 org_id=row["org_id"],
+                workspace_id=row["workspace_id"] if kind == "successor" else None,
                 actor_id=p.user_id,
-                action="admin.join_requested",
+                action="admin.successor_join_requested"
+                if kind == "successor"
+                else "admin.join_requested",
                 target_type="workspace",
                 target_id=ws["id"],
-                payload={"lookup_id": row["lookup_id"]},
+                payload={"lookup_id": row["lookup_id"], "kind": kind},
             )
         self._provision_after(row["org_id"], ws["id"])
         return {"status": "pending", "organization": row["org_name"]}
+
+    @staticmethod
+    def _join_kind(conn: psycopg.Connection[Row], raw: str) -> codes.Kind:
+        """The kind `join-admin` checks the code as, from its public lookup ID: an invite kind when an invite has
+        that ID, else `org`, so an unknown ID fails exactly like a wrong Organization Code."""
+        lookup_id = codes.lookup_of(raw)
+        if lookup_id is None:
+            return "org"
+        found = conn.execute(
+            "select kind from join_codes where lookup_id = %s and kind in ('admin_invite', 'successor')",
+            [lookup_id],
+        ).fetchone()
+        return found["kind"] if found else "org"
+
+    def _check_invite(
+        self, conn: psycopg.Connection[Row], p: Principal, ip: str, row: Row, kind: codes.Kind
+    ) -> None:
+        """Invites are bound to the invitee's email (keyed blind index, constant-time compare); an Organization Code
+        is refused while the organization accepts invites only. Same `CodeInvalid` either way (R-16.8)."""
+        reason = None
+        if kind == "org":
+            org = conn.execute(
+                "select approval_mode from organizations where id = %s", [row["org_id"]]
+            ).fetchone()
+            if org is not None and org["approval_mode"] == "invite_only":
+                reason = "invite_only"
+        else:
+            me = conn.execute(
+                "select email_blind_index from users where id = %s", [p.user_id]
+            ).fetchone()
+            mine = bytes(me["email_blind_index"]) if me and me["email_blind_index"] else b""
+            bound = bytes(row["bound_email_blind_index"] or b"")
+            if not bound or not hmac.compare_digest(mine, bound):
+                reason = "email_mismatch"
+        if reason is not None:
+            self._limiter.record_failure(p.user_id, self._ip_hash(ip).hex(), row["lookup_id"])
+            self._reject(p, ip, row["lookup_id"], reason, row)
+            raise CodeInvalid
 
     # ------------------------------------------------------------------ path C
     def preview_tenant(self, p: Principal, ip: str, raw_code: str) -> dict[str, Any]:
@@ -1016,11 +1057,20 @@ class IdentityService:
                 )
         return changed
 
-    def decide_admin(
-        self, p: Principal, membership_id: str, action: str, *, owner_linked: bool = False
+    def decide_admin(  # noqa: PLR0913 - the route's fields: action, owner-linked flag and the reason
+        self,
+        p: Principal,
+        membership_id: str,
+        action: str,
+        *,
+        owner_linked: bool = False,
+        reason_code: str | None = None,
+        note: str | None = None,
     ) -> dict[str, Any]:
         sa = p.membership
         assert sa is not None
+        # Task 23.4: the reason code goes to audit metadata, the note only to the sealed payload (R-60.5).
+        sealed = check_reason(reason_code, note)
         if route_step("admin_membership", action, "") is None:
             raise NotFound("Unknown action.")
         if owner_linked and action != "approve":
@@ -1034,6 +1084,14 @@ class IdentityService:
             ).fetchone()
             if owner_linked and target is not None:
                 self._check_owner_linked(conn, p, target)
+            if (
+                target is not None
+                and target["status"] == "pending_approval"
+                and target["workspace_status"] == "frozen"
+            ):
+                # A successor request (task 23.1): it takes effect only through a two-person
+                # `successor_transfer` governance request (R-18.3, R-18.4), never through approve or reject here.
+                raise Conflict("A successor takes over the workspace through a successor transfer.")
             target, step = self._decide(conn, p, target, "admin_membership", action, "Admin")
             if owner_linked:
                 conn.execute(
@@ -1047,6 +1105,8 @@ class IdentityService:
             payload: dict[str, Any] = {"workspace_id": str(target["workspace_id"])}
             if action == "approve":
                 payload["owner_linked"] = owner_linked  # R-9.1: the approval is linked to the flag
+            if reason_code:
+                payload["reason"] = reason_code
             lmqa_audit.append(
                 conn,
                 org_id=sa.org_id,
@@ -1055,6 +1115,7 @@ class IdentityService:
                 target_type="membership",
                 target_id=membership_id,
                 payload=payload,
+                content=sealed,
             )
         if action == "approve":
             self._provision_after(sa.org_id, target["workspace_id"])
@@ -1090,9 +1151,19 @@ class IdentityService:
             people = self.open_people(conn, rows)
         return [{**jsonable(r), "status": wire_status(r["status"])} for r in people]
 
-    def decide_member(self, p: Principal, membership_id: str, action: str) -> dict[str, Any]:
+    def decide_member(
+        self,
+        p: Principal,
+        membership_id: str,
+        action: str,
+        *,
+        reason_code: str | None = None,
+        note: str | None = None,
+    ) -> dict[str, Any]:
         admin = p.membership
         assert admin is not None
+        # Task 23.4: the reason code goes to audit metadata, the note only to the sealed payload (R-60.5).
+        sealed = check_reason(reason_code, note)
         with self._db.as_service("identity", p) as conn:
             target = conn.execute(
                 "select id, user_id, org_id, workspace_id, role, status from memberships"
@@ -1108,6 +1179,8 @@ class IdentityService:
                 action=f"tenant.{action}",
                 target_type="membership",
                 target_id=membership_id,
+                payload={"reason": reason_code} if reason_code else None,
+                content=sealed,
             )
         self._auth0_sync(target["user_id"], admin.org_id, "tenant", step.to_status)
         return {"id": membership_id, "status": step.to_status}

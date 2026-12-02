@@ -47,6 +47,7 @@ SERVICES = (
     "citation_validator",
     "audit",
     "ops",
+    "answers",  # the answer flow host (task 7.6, gateway_inprocess.answers)
 )
 _RESERVED = frozenset(
     {

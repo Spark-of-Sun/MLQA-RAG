@@ -22,7 +22,7 @@ from uuid import UUID
 import psycopg
 
 from lmqa_db.database import Row
-from lmqa_db.service import ServiceDatabase, StalePrincipalError
+from lmqa_db.service import OrgRouter, ServiceDatabase, StalePrincipalError
 from lmqa_models.settings import Settings, load_settings
 
 # service -> its login role (db/roles/grants.sql). Names follow DB_SERVICE_ROLES in lmqa_models.settings.
@@ -103,6 +103,32 @@ def connect(
         max_size=max_size,
         database=database,
     )
+
+
+def connect_router(
+    service: str, settings: Settings | None = None, *, max_size: int = 8
+) -> OrgRouter:
+    """A split deployable's databases (KD-1): its own role through PgBouncer on the pooled cluster by default, and a
+    silo organization's own cluster (`PG_DSN_ORG_<org id without dashes>`) once it is routed as `silo`."""
+    settings = settings or load_settings()
+    pooled = connect(service, settings, via_pooler=True, max_size=max_size)
+    return OrgRouter(settings, pooled.role, pooled=pooled)
+
+
+@contextmanager
+def scoped_context(router: OrgRouter, ctx: Any) -> Iterator[psycopg.Connection[Row]]:
+    """`scoped()` for a verified context token (`lmqa_auth.ContextClaims`: sub, org_id, request_id, pv, extra) on
+    the organization's database. Scope comes only from the token and the database (R-1.10): the principal version is
+    always checked, so a token minted before a suspension or role change is refused (StalePrincipalError)."""
+    extra = getattr(ctx, "extra", None) or {}
+    db = router.route(ctx.org_id, extra.get("deployment"))
+    claims = Claims(
+        user_id=UUID(str(ctx.sub)),
+        request_id=str(ctx.request_id or ""),
+        principal_version=int(ctx.pv),
+    )
+    with scoped(db, claims) as conn:
+        yield conn
 
 
 @contextmanager

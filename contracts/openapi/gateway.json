@@ -1,13 +1,62 @@
 {
   "components": {
     "schemas": {
+      "AcceptBody": {
+        "properties": {
+          "code": {
+            "maxLength": 100,
+            "minLength": 8,
+            "title": "Code",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code"
+        ],
+        "title": "AcceptBody",
+        "type": "object"
+      },
       "AdminDecision": {
         "description": "Optional body of `POST /v1/org/admins/{id}/approve`: the Super Admin declares the identity owner-linked (R-9).",
         "properties": {
+          "note": {
+            "anyOf": [
+              {
+                "maxLength": 1000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          },
           "owner_linked": {
             "default": false,
             "title": "Owner Linked",
             "type": "boolean"
+          },
+          "reason_code": {
+            "anyOf": [
+              {
+                "enum": [
+                  "identity_verified",
+                  "policy_violation",
+                  "security_concern",
+                  "left_organization",
+                  "role_change",
+                  "inactive",
+                  "duplicate_account",
+                  "user_request",
+                  "other"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason Code"
           }
         },
         "title": "AdminDecision",
@@ -119,6 +168,27 @@
         "title": "CodeBody",
         "type": "object"
       },
+      "Correction": {
+        "properties": {
+          "chunk_id": {
+            "format": "uuid",
+            "title": "Chunk Id",
+            "type": "string"
+          },
+          "text": {
+            "maxLength": 20000,
+            "minLength": 1,
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "chunk_id",
+          "text"
+        ],
+        "title": "Correction",
+        "type": "object"
+      },
       "CreateOrg": {
         "description": "R-12.1 / DEV-40: name, deployment type and data region are required; `kind` is the MVP name of\n`deployment_type`. The idempotency key comes from this body or the `Idempotency-Key` header.",
         "properties": {
@@ -166,6 +236,62 @@
           "data_region"
         ],
         "title": "CreateOrg",
+        "type": "object"
+      },
+      "DocumentPatch": {
+        "description": "Only the fields sent change. `matter_id: null` moves the document out of its matter (visibility private).",
+        "properties": {
+          "confidentiality_tier": {
+            "anyOf": [
+              {
+                "maximum": 4.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confidentiality Tier"
+          },
+          "matter_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Matter Id"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "visibility": {
+            "anyOf": [
+              {
+                "pattern": "^(private|matter)$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Visibility"
+          }
+        },
+        "title": "DocumentPatch",
         "type": "object"
       },
       "EmergencyBody": {
@@ -233,6 +359,7 @@
         "type": "object"
       },
       "GrantBody": {
+        "description": "`PUT /v1/workspace/tenants/{user_id}/grants`: `max_tier` null removes the grant.",
         "properties": {
           "expires_at": {
             "anyOf": [
@@ -246,20 +373,27 @@
             ],
             "title": "Expires At"
           },
-          "max_tier": {
-            "maximum": 4.0,
-            "minimum": 1.0,
-            "title": "Max Tier",
-            "type": "integer"
-          },
-          "user_id": {
+          "matter_id": {
             "format": "uuid",
-            "title": "User Id",
+            "title": "Matter Id",
             "type": "string"
+          },
+          "max_tier": {
+            "anyOf": [
+              {
+                "maximum": 4.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Tier"
           }
         },
         "required": [
-          "user_id",
+          "matter_id",
           "max_tier"
         ],
         "title": "GrantBody",
@@ -318,6 +452,212 @@
         "title": "MatterBody",
         "type": "object"
       },
+      "MatterPatch": {
+        "properties": {
+          "label": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "label"
+        ],
+        "title": "MatterPatch",
+        "type": "object"
+      },
+      "OcrReviewBody": {
+        "description": "Corrected text for quarantined chunks; an empty list accepts the OCR text as it is.",
+        "properties": {
+          "corrections": {
+            "items": {
+              "$ref": "#/components/schemas/Correction"
+            },
+            "maxItems": 500,
+            "title": "Corrections",
+            "type": "array"
+          }
+        },
+        "title": "OcrReviewBody",
+        "type": "object"
+      },
+      "OrgSettingsBody": {
+        "additionalProperties": false,
+        "description": "Only the fields sent change; `sso_connection: null` clears it. Deployment type and region change only while\nthe organization is `pending` (R-12).",
+        "properties": {
+          "approval_mode": {
+            "anyOf": [
+              {
+                "enum": [
+                  "manual",
+                  "invite_only"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Approval Mode"
+          },
+          "data_region": {
+            "anyOf": [
+              {
+                "maxLength": 40,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Data Region"
+          },
+          "delivery_mode": {
+            "anyOf": [
+              {
+                "enum": [
+                  "sentence",
+                  "buffered"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Delivery Mode"
+          },
+          "deployment_type": {
+            "anyOf": [
+              {
+                "enum": [
+                  "legal",
+                  "medical",
+                  "both"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Deployment Type"
+          },
+          "on_fail": {
+            "anyOf": [
+              {
+                "enum": [
+                  "strip",
+                  "regenerate"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "On Fail"
+          },
+          "retention_days": {
+            "anyOf": [
+              {
+                "maximum": 36500.0,
+                "minimum": 365.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Retention Days"
+          },
+          "sso_connection": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sso Connection"
+          }
+        },
+        "title": "OrgSettingsBody",
+        "type": "object"
+      },
+      "PolicyBody": {
+        "additionalProperties": false,
+        "properties": {
+          "allowed_domains": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 50,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Allowed Domains"
+          },
+          "emergency_access": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Emergency Access"
+          },
+          "join_policy": {
+            "anyOf": [
+              {
+                "enum": [
+                  "manual",
+                  "domain_allowlist",
+                  "auto"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Join Policy"
+          }
+        },
+        "title": "PolicyBody",
+        "type": "object"
+      },
+      "PreviewBody": {
+        "additionalProperties": false,
+        "description": "The proposed grants; `max_tier: null` previews removing that grant. With `include_existing` the tenant's\ncurrent unexpired grants on other matters count too.",
+        "properties": {
+          "grants": {
+            "items": {
+              "$ref": "#/components/schemas/ProposedGrant"
+            },
+            "maxItems": 200,
+            "title": "Grants",
+            "type": "array"
+          },
+          "include_existing": {
+            "default": true,
+            "title": "Include Existing",
+            "type": "boolean"
+          }
+        },
+        "title": "PreviewBody",
+        "type": "object"
+      },
       "ProfileUpdate": {
         "properties": {
           "department": {
@@ -372,6 +712,89 @@
         "title": "ProfileUpdate",
         "type": "object"
       },
+      "ProposedGrant": {
+        "additionalProperties": false,
+        "properties": {
+          "expires_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires At"
+          },
+          "matter_id": {
+            "format": "uuid",
+            "title": "Matter Id",
+            "type": "string"
+          },
+          "max_tier": {
+            "anyOf": [
+              {
+                "maximum": 4.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Tier"
+          }
+        },
+        "required": [
+          "matter_id",
+          "max_tier"
+        ],
+        "title": "ProposedGrant",
+        "type": "object"
+      },
+      "QuotasBody": {
+        "additionalProperties": false,
+        "description": "Only the limits sent change; `null` clears one (no limit of its own; the ceiling still applies).",
+        "properties": {
+          "tenant": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TenantLimits"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "workspace": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WorkspaceLimits"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "title": "QuotasBody",
+        "type": "object"
+      },
+      "ReassignBody": {
+        "properties": {
+          "user_id": {
+            "format": "uuid",
+            "title": "User Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "user_id"
+        ],
+        "title": "ReassignBody",
+        "type": "object"
+      },
       "Rename": {
         "properties": {
           "title": {
@@ -401,6 +824,47 @@
         "title": "ReviewBody",
         "type": "object"
       },
+      "RowReason": {
+        "description": "Optional body of the Manage Admins and Manage Tenants row actions and removals (task 23.4, R-81.3): a code from\nthe fixed list (`identity.lists_api.MEMBERSHIP_REASONS`) goes to audit metadata; the note only to the sealed\npayload (R-60.5).",
+        "properties": {
+          "note": {
+            "anyOf": [
+              {
+                "maxLength": 1000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          },
+          "reason_code": {
+            "anyOf": [
+              {
+                "enum": [
+                  "identity_verified",
+                  "policy_violation",
+                  "security_concern",
+                  "left_organization",
+                  "role_change",
+                  "inactive",
+                  "duplicate_account",
+                  "user_request",
+                  "other"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason Code"
+          }
+        },
+        "title": "RowReason",
+        "type": "object"
+      },
       "StreamBody": {
         "properties": {
           "question": {
@@ -413,6 +877,65 @@
           "question"
         ],
         "title": "StreamBody",
+        "type": "object"
+      },
+      "TenantLimits": {
+        "additionalProperties": false,
+        "properties": {
+          "llm_tokens_per_day": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "maximum": 1000000000000000.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Llm Tokens Per Day"
+          },
+          "queries_per_day": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "maximum": 1000000000000000.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Queries Per Day"
+          },
+          "queries_per_minute": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "maximum": 1000000000000000.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Queries Per Minute"
+          },
+          "uploads_per_day": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "maximum": 1000000000000000.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Uploads Per Day"
+          }
+        },
+        "title": "TenantLimits",
         "type": "object"
       },
       "UploadStart": {
@@ -524,6 +1047,11 @@
       },
       "WallBody": {
         "properties": {
+          "matter_id": {
+            "format": "uuid",
+            "title": "Matter Id",
+            "type": "string"
+          },
           "reason_code": {
             "maxLength": 60,
             "title": "Reason Code",
@@ -536,10 +1064,136 @@
           }
         },
         "required": [
+          "matter_id",
           "user_id",
           "reason_code"
         ],
         "title": "WallBody",
+        "type": "object"
+      },
+      "WorkspaceLimits": {
+        "additionalProperties": false,
+        "properties": {
+          "llm_tokens_per_day": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "maximum": 1000000000000000.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Llm Tokens Per Day"
+          },
+          "queries_per_day": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "maximum": 1000000000000000.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Queries Per Day"
+          },
+          "queries_per_minute": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "maximum": 1000000000000000.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Queries Per Minute"
+          },
+          "storage_bytes": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "maximum": 1000000000000000.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Storage Bytes"
+          },
+          "uploads_per_day": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "maximum": 1000000000000000.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Uploads Per Day"
+          }
+        },
+        "title": "WorkspaceLimits",
+        "type": "object"
+      },
+      "gateway__routes__co_owner__InviteBody": {
+        "properties": {
+          "email": {
+            "maxLength": 254,
+            "minLength": 3,
+            "title": "Email",
+            "type": "string"
+          }
+        },
+        "required": [
+          "email"
+        ],
+        "title": "InviteBody",
+        "type": "object"
+      },
+      "gateway__routes__org__InviteBody": {
+        "additionalProperties": false,
+        "description": "`workspace`: the frozen workspace a `successor` invite is bound to (an ID from `GET /v1/org/workspaces`,\nchecked against the caller's organization); none for `admin`.",
+        "properties": {
+          "email": {
+            "maxLength": 254,
+            "minLength": 3,
+            "title": "Email",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "admin",
+              "successor"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "workspace": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Workspace"
+          }
+        },
+        "required": [
+          "kind",
+          "email"
+        ],
+        "title": "InviteBody",
         "type": "object"
       }
     }
@@ -550,9 +1204,114 @@
   },
   "openapi": "3.1.0",
   "paths": {
-    "/v1/audit": {
+    "/v1/access/emergency": {
       "get": {
-        "operationId": "audit_events_v1_audit_get",
+        "operationId": "emergency_list_v1_access_emergency_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  "title": "Response Emergency List V1 Access Emergency Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Emergency List"
+      },
+      "post": {
+        "operationId": "emergency_start_v1_access_emergency_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EmergencyBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Emergency Start V1 Access Emergency Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Emergency Start"
+      }
+    },
+    "/v1/access/emergency/{exception_id}/end": {
+      "post": {
+        "operationId": "emergency_end_v1_access_emergency__exception_id__end_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "exception_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Exception Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "title": "Response Emergency End V1 Access Emergency  Exception Id  End Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Emergency End"
+      }
+    },
+    "/v1/audit/me": {
+      "get": {
+        "operationId": "my_audit_v1_audit_me_get",
         "parameters": [
           {
             "in": "query",
@@ -695,7 +1454,7 @@
                     "additionalProperties": true,
                     "type": "object"
                   },
-                  "title": "Response Audit Events V1 Audit Get",
+                  "title": "Response My Audit V1 Audit Me Get",
                   "type": "array"
                 }
               }
@@ -713,7 +1472,7 @@
             "description": "Validation Error"
           }
         },
-        "summary": "Audit Events"
+        "summary": "My Audit"
       }
     },
     "/v1/audit/verify": {
@@ -736,57 +1495,26 @@
         "summary": "Audit Verify"
       }
     },
-    "/v1/break-glass": {
-      "post": {
-        "operationId": "break_glass_start_v1_break_glass_post",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/BreakGlassBody"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Break Glass Start V1 Break Glass Post",
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Break Glass Start"
-      }
-    },
-    "/v1/break-glass/{session_id}": {
-      "delete": {
-        "operationId": "break_glass_end_v1_break_glass__session_id__delete",
+    "/v1/citations/{request_id}/{alias}": {
+      "get": {
+        "operationId": "citation_v1_citations__request_id___alias__get",
         "parameters": [
           {
             "in": "path",
-            "name": "session_id",
+            "name": "request_id",
             "required": true,
             "schema": {
               "format": "uuid",
-              "title": "Session Id",
+              "title": "Request Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "alias",
+            "required": true,
+            "schema": {
+              "title": "Alias",
               "type": "string"
             }
           }
@@ -796,10 +1524,8 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": {
-                    "type": "string"
-                  },
-                  "title": "Response Break Glass End V1 Break Glass  Session Id  Delete",
+                  "additionalProperties": true,
+                  "title": "Response Citation V1 Citations  Request Id   Alias  Get",
                   "type": "object"
                 }
               }
@@ -817,7 +1543,7 @@
             "description": "Validation Error"
           }
         },
-        "summary": "Break Glass End"
+        "summary": "Citation"
       }
     },
     "/v1/conversations": {
@@ -1162,6 +1888,56 @@
           }
         },
         "summary": "Get Document"
+      },
+      "patch": {
+        "operationId": "update_document_v1_documents__doc_id__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "doc_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Doc Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DocumentPatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Update Document V1 Documents  Doc Id  Patch",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Update Document"
       }
     },
     "/v1/documents/{doc_id}/complete": {
@@ -1206,14 +1982,59 @@
         "summary": "Complete Upload"
       }
     },
-    "/v1/emergency-access": {
+    "/v1/documents/{doc_id}/download": {
+      "get": {
+        "operationId": "download_v1_documents__doc_id__download_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "doc_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Doc Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Download"
+      }
+    },
+    "/v1/documents/{doc_id}/ocr-review": {
       "post": {
-        "operationId": "emergency_start_v1_emergency_access_post",
+        "operationId": "ocr_review_v1_documents__doc_id__ocr_review_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "doc_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Doc Id",
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/EmergencyBody"
+                "$ref": "#/components/schemas/OcrReviewBody"
               }
             }
           },
@@ -1225,7 +2046,7 @@
               "application/json": {
                 "schema": {
                   "additionalProperties": true,
-                  "title": "Response Emergency Start V1 Emergency Access Post",
+                  "title": "Response Ocr Review V1 Documents  Doc Id  Ocr Review Post",
                   "type": "object"
                 }
               }
@@ -1243,20 +2064,91 @@
             "description": "Validation Error"
           }
         },
-        "summary": "Emergency Start"
+        "summary": "Ocr Review"
       }
     },
-    "/v1/emergency-access/{exception_id}": {
-      "delete": {
-        "operationId": "emergency_end_v1_emergency_access__exception_id__delete",
+    "/v1/documents/{doc_id}/pages/{page}": {
+      "get": {
+        "operationId": "ocr_page_v1_documents__doc_id__pages__page__get",
         "parameters": [
           {
             "in": "path",
-            "name": "exception_id",
+            "name": "doc_id",
             "required": true,
             "schema": {
               "format": "uuid",
-              "title": "Exception Id",
+              "title": "Doc Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "page",
+            "required": true,
+            "schema": {
+              "title": "Page",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Ocr Page V1 Documents  Doc Id  Pages  Page  Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Ocr Page"
+      }
+    },
+    "/v1/exports": {
+      "post": {
+        "operationId": "export_create_v1_exports_post",
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Export Create V1 Exports Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Export Create"
+      }
+    },
+    "/v1/exports/{export_id}": {
+      "get": {
+        "operationId": "export_get_v1_exports__export_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "export_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Export Id",
               "type": "string"
             }
           }
@@ -1266,10 +2158,8 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": {
-                    "type": "string"
-                  },
-                  "title": "Response Emergency End V1 Emergency Access  Exception Id  Delete",
+                  "additionalProperties": true,
+                  "title": "Response Export Get V1 Exports  Export Id  Get",
                   "type": "object"
                 }
               }
@@ -1287,12 +2177,12 @@
             "description": "Validation Error"
           }
         },
-        "summary": "Emergency End"
+        "summary": "Export Get"
       }
     },
-    "/v1/governance": {
+    "/v1/governance-requests": {
       "get": {
-        "operationId": "governance_list_v1_governance_get",
+        "operationId": "governance_list_v1_governance_requests_get",
         "responses": {
           "200": {
             "content": {
@@ -1302,7 +2192,7 @@
                     "additionalProperties": true,
                     "type": "object"
                   },
-                  "title": "Response Governance List V1 Governance Get",
+                  "title": "Response Governance List V1 Governance Requests Get",
                   "type": "array"
                 }
               }
@@ -1313,7 +2203,7 @@
         "summary": "Governance List"
       },
       "post": {
-        "operationId": "governance_create_v1_governance_post",
+        "operationId": "governance_create_v1_governance_requests_post",
         "requestBody": {
           "content": {
             "application/json": {
@@ -1330,7 +2220,7 @@
               "application/json": {
                 "schema": {
                   "additionalProperties": true,
-                  "title": "Response Governance Create V1 Governance Post",
+                  "title": "Response Governance Create V1 Governance Requests Post",
                   "type": "object"
                 }
               }
@@ -1351,9 +2241,51 @@
         "summary": "Governance Create"
       }
     },
-    "/v1/governance/{request_id}/{action}": {
+    "/v1/governance-requests/{request_id}": {
+      "get": {
+        "operationId": "governance_get_v1_governance_requests__request_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "request_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Request Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Governance Get V1 Governance Requests  Request Id  Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Governance Get"
+      }
+    },
+    "/v1/governance-requests/{request_id}/{action}": {
       "post": {
-        "operationId": "governance_decide_v1_governance__request_id___action__post",
+        "operationId": "governance_decide_v1_governance_requests__request_id___action__post",
         "parameters": [
           {
             "in": "path",
@@ -1381,7 +2313,7 @@
               "application/json": {
                 "schema": {
                   "additionalProperties": true,
-                  "title": "Response Governance Decide V1 Governance  Request Id   Action  Post",
+                  "title": "Response Governance Decide V1 Governance Requests  Request Id   Action  Post",
                   "type": "object"
                 }
               }
@@ -1404,13 +2336,16 @@
     },
     "/v1/health": {
       "get": {
+        "description": "Liveness only (R-75.3, DEV-39): no dependency is checked and nothing else is said.",
         "operationId": "health_v1_health_get",
         "responses": {
           "200": {
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
+                  "additionalProperties": {
+                    "type": "string"
+                  },
                   "title": "Response Health V1 Health Get",
                   "type": "object"
                 }
@@ -1440,6 +2375,46 @@
           }
         },
         "summary": "Me"
+      }
+    },
+    "/v1/me/authenticators": {
+      "get": {
+        "operationId": "my_authenticators_v1_me_authenticators_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response My Authenticators V1 Me Authenticators Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "My Authenticators"
+      }
+    },
+    "/v1/me/sessions/revoke": {
+      "post": {
+        "operationId": "revoke_my_sessions_v1_me_sessions_revoke_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Revoke My Sessions V1 Me Sessions Revoke Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Revoke My Sessions"
       }
     },
     "/v1/onboarding/join-admin": {
@@ -1522,6 +2497,46 @@
         "summary": "Join Tenant"
       }
     },
+    "/v1/onboarding/join-tenant/preview": {
+      "post": {
+        "operationId": "preview_tenant_v1_onboarding_join_tenant_preview_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CodeBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Preview Tenant V1 Onboarding Join Tenant Preview Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Preview Tenant"
+      }
+    },
     "/v1/onboarding/organization": {
       "post": {
         "operationId": "create_org_v1_onboarding_organization_post",
@@ -1562,46 +2577,6 @@
         "summary": "Create Org"
       }
     },
-    "/v1/onboarding/preview-tenant": {
-      "post": {
-        "operationId": "preview_tenant_v1_onboarding_preview_tenant_post",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/CodeBody"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Preview Tenant V1 Onboarding Preview Tenant Post",
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Preview Tenant"
-      }
-    },
     "/v1/onboarding/request": {
       "delete": {
         "operationId": "withdraw_v1_onboarding_request_delete",
@@ -1611,6 +2586,46 @@
           }
         },
         "summary": "Withdraw"
+      }
+    },
+    "/v1/onboarding/status": {
+      "get": {
+        "operationId": "onboarding_status_v1_onboarding_status_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Onboarding Status V1 Onboarding Status Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Onboarding Status"
+      }
+    },
+    "/v1/org": {
+      "get": {
+        "operationId": "org_get_v1_org_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Org Get V1 Org Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Org Get"
       }
     },
     "/v1/org/admins": {
@@ -1634,6 +2649,157 @@
           }
         },
         "summary": "List Admins"
+      }
+    },
+    "/v1/org/admins/{membership_id}": {
+      "delete": {
+        "operationId": "remove_admin_v1_org_admins__membership_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "membership_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Membership Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/RowReason"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Remove Admin V1 Org Admins  Membership Id  Delete",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Remove Admin"
+      },
+      "get": {
+        "operationId": "admin_detail_v1_org_admins__membership_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "membership_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Membership Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Admin Detail V1 Org Admins  Membership Id  Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Admin Detail"
+      }
+    },
+    "/v1/org/admins/{membership_id}/quotas": {
+      "put": {
+        "operationId": "admin_quotas_v1_org_admins__membership_id__quotas_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "membership_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Membership Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/QuotasBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Admin Quotas V1 Org Admins  Membership Id  Quotas Put",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Admin Quotas"
       }
     },
     "/v1/org/admins/{membership_id}/{action}": {
@@ -1704,6 +2870,290 @@
         "summary": "Decide Admin"
       }
     },
+    "/v1/org/audit": {
+      "get": {
+        "operationId": "org_audit_v1_org_audit_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 100,
+              "maximum": 500,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "before",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Before"
+            }
+          },
+          {
+            "in": "query",
+            "name": "category",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 40,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Category"
+            }
+          },
+          {
+            "in": "query",
+            "name": "action",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 80,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Action"
+            }
+          },
+          {
+            "in": "query",
+            "name": "actor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 40,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Actor"
+            }
+          },
+          {
+            "in": "query",
+            "name": "since",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Since"
+            }
+          },
+          {
+            "in": "query",
+            "name": "until",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Until"
+            }
+          },
+          {
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 100,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Q"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  "title": "Response Org Audit V1 Org Audit Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Org Audit"
+      }
+    },
+    "/v1/org/co-owner": {
+      "delete": {
+        "operationId": "co_owner_remove_v1_org_co_owner_delete",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Co Owner Remove V1 Org Co Owner Delete",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Co Owner Remove"
+      },
+      "get": {
+        "operationId": "co_owner_status_v1_org_co_owner_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Co Owner Status V1 Org Co Owner Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Co Owner Status"
+      }
+    },
+    "/v1/org/co-owner/accept": {
+      "post": {
+        "operationId": "co_owner_accept_v1_org_co_owner_accept_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AcceptBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Co Owner Accept V1 Org Co Owner Accept Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Co Owner Accept"
+      }
+    },
+    "/v1/org/co-owner/invite": {
+      "post": {
+        "operationId": "co_owner_invite_v1_org_co_owner_invite_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/gateway__routes__co_owner__InviteBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Co Owner Invite V1 Org Co Owner Invite Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Co Owner Invite"
+      }
+    },
     "/v1/org/code": {
       "get": {
         "operationId": "org_code_v1_org_code_get",
@@ -1731,14 +3181,34 @@
         "summary": "Org Code"
       },
       "post": {
-        "operationId": "rotate_org_code_v1_org_code_post",
+        "operationId": "generate_org_code_v1_org_code_post",
         "responses": {
           "201": {
             "content": {
               "application/json": {
                 "schema": {
                   "additionalProperties": true,
-                  "title": "Response Rotate Org Code V1 Org Code Post",
+                  "title": "Response Generate Org Code V1 Org Code Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Generate Org Code"
+      }
+    },
+    "/v1/org/code/rotate": {
+      "post": {
+        "operationId": "rotate_org_code_v1_org_code_rotate_post",
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Rotate Org Code V1 Org Code Rotate Post",
                   "type": "object"
                 }
               }
@@ -1747,6 +3217,245 @@
           }
         },
         "summary": "Rotate Org Code"
+      }
+    },
+    "/v1/org/invites": {
+      "post": {
+        "operationId": "org_invite_v1_org_invites_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/gateway__routes__org__InviteBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Org Invite V1 Org Invites Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Org Invite"
+      }
+    },
+    "/v1/org/operator-access-requests": {
+      "get": {
+        "operationId": "org_operator_requests_v1_org_operator_access_requests_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  "title": "Response Org Operator Requests V1 Org Operator Access Requests Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Org Operator Requests"
+      }
+    },
+    "/v1/org/operator-access-requests/{request_id}/{action}": {
+      "post": {
+        "operationId": "org_operator_decide_v1_org_operator_access_requests__request_id___action__post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "request_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Request Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "action",
+            "required": true,
+            "schema": {
+              "title": "Action",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Org Operator Decide V1 Org Operator Access Requests  Request Id   Action  Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Org Operator Decide"
+      }
+    },
+    "/v1/org/quotas": {
+      "get": {
+        "operationId": "org_quotas_v1_org_quotas_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Org Quotas V1 Org Quotas Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Org Quotas"
+      }
+    },
+    "/v1/org/settings": {
+      "patch": {
+        "operationId": "org_settings_v1_org_settings_patch",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OrgSettingsBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Org Settings V1 Org Settings Patch",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Org Settings"
+      }
+    },
+    "/v1/org/workspaces": {
+      "get": {
+        "operationId": "org_workspaces_v1_org_workspaces_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  "title": "Response Org Workspaces V1 Org Workspaces Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Org Workspaces"
+      }
+    },
+    "/v1/org/workspaces/{workspace}": {
+      "get": {
+        "operationId": "org_workspace_v1_org_workspaces__workspace__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workspace",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Org Workspace V1 Org Workspaces  Workspace  Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Org Workspace"
       }
     },
     "/v1/profile": {
@@ -1807,9 +3516,9 @@
         "summary": "Update Profile"
       }
     },
-    "/v1/queries": {
+    "/v1/query": {
       "post": {
-        "operationId": "ask_v1_queries_post",
+        "operationId": "ask_v1_query_post",
         "requestBody": {
           "content": {
             "application/json": {
@@ -1826,7 +3535,7 @@
               "application/json": {
                 "schema": {
                   "additionalProperties": true,
-                  "title": "Response Ask V1 Queries Post",
+                  "title": "Response Ask V1 Query Post",
                   "type": "object"
                 }
               }
@@ -1847,9 +3556,9 @@
         "summary": "Ask"
       }
     },
-    "/v1/queries/stream": {
+    "/v1/query/stream": {
       "post": {
-        "operationId": "query_stream_v1_queries_stream_post",
+        "operationId": "query_stream_v1_query_stream_post",
         "parameters": [
           {
             "in": "header",
@@ -1917,9 +3626,9 @@
         "summary": "Query Stream"
       }
     },
-    "/v1/queries/{query_id}": {
+    "/v1/query/{query_id}": {
       "get": {
-        "operationId": "get_query_v1_queries__query_id__get",
+        "operationId": "get_query_v1_query__query_id__get",
         "parameters": [
           {
             "in": "path",
@@ -1938,7 +3647,7 @@
               "application/json": {
                 "schema": {
                   "additionalProperties": true,
-                  "title": "Response Get Query V1 Queries  Query Id  Get",
+                  "title": "Response Get Query V1 Query  Query Id  Get",
                   "type": "object"
                 }
               }
@@ -1959,9 +3668,181 @@
         "summary": "Get Query"
       }
     },
-    "/v1/reviews": {
+    "/v1/ready": {
       "get": {
-        "operationId": "reviews_list_v1_reviews_get",
+        "description": "Readiness (R-34): PostgreSQL, Valkey, the key provider and (flag on) Qdrant; see gateway.readiness.\nWhich dependency failed goes to the log only.",
+        "operationId": "ready_v1_ready_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Ready"
+      }
+    },
+    "/v1/site": {
+      "get": {
+        "operationId": "site_v1_site_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {
+                    "type": "boolean"
+                  },
+                  "title": "Response Site V1 Site Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Site"
+      }
+    },
+    "/v1/workspace/audit": {
+      "get": {
+        "operationId": "workspace_audit_v1_workspace_audit_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 100,
+              "maximum": 500,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "before",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Before"
+            }
+          },
+          {
+            "in": "query",
+            "name": "category",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 40,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Category"
+            }
+          },
+          {
+            "in": "query",
+            "name": "action",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 80,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Action"
+            }
+          },
+          {
+            "in": "query",
+            "name": "actor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 40,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Actor"
+            }
+          },
+          {
+            "in": "query",
+            "name": "since",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Since"
+            }
+          },
+          {
+            "in": "query",
+            "name": "until",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Until"
+            }
+          },
+          {
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 100,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Q"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -1971,7 +3852,40 @@
                     "additionalProperties": true,
                     "type": "object"
                   },
-                  "title": "Response Reviews List V1 Reviews Get",
+                  "title": "Response Workspace Audit V1 Workspace Audit Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Workspace Audit"
+      }
+    },
+    "/v1/workspace/break-glass": {
+      "get": {
+        "operationId": "break_glass_list_v1_workspace_break_glass_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  "title": "Response Break Glass List V1 Workspace Break Glass Get",
                   "type": "array"
                 }
               }
@@ -1979,29 +3893,15 @@
             "description": "Successful Response"
           }
         },
-        "summary": "Reviews List"
-      }
-    },
-    "/v1/reviews/{task_id}/close": {
+        "summary": "Break Glass List"
+      },
       "post": {
-        "operationId": "reviews_close_v1_reviews__task_id__close_post",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "task_id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "title": "Task Id",
-              "type": "string"
-            }
-          }
-        ],
+        "operationId": "break_glass_start_v1_workspace_break_glass_post",
         "requestBody": {
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/ReviewBody"
+                "$ref": "#/components/schemas/BreakGlassBody"
               }
             }
           },
@@ -2012,10 +3912,8 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": {
-                    "type": "string"
-                  },
-                  "title": "Response Reviews Close V1 Reviews  Task Id  Close Post",
+                  "additionalProperties": true,
+                  "title": "Response Break Glass Start V1 Workspace Break Glass Post",
                   "type": "object"
                 }
               }
@@ -2033,7 +3931,51 @@
             "description": "Validation Error"
           }
         },
-        "summary": "Reviews Close"
+        "summary": "Break Glass Start"
+      }
+    },
+    "/v1/workspace/break-glass/{session_id}/end": {
+      "post": {
+        "operationId": "break_glass_end_v1_workspace_break_glass__session_id__end_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Session Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "title": "Response Break Glass End V1 Workspace Break Glass  Session Id  End Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Break Glass End"
       }
     },
     "/v1/workspace/code": {
@@ -2063,14 +4005,34 @@
         "summary": "Admin Code"
       },
       "post": {
-        "operationId": "rotate_admin_code_v1_workspace_code_post",
+        "operationId": "generate_admin_code_v1_workspace_code_post",
         "responses": {
           "201": {
             "content": {
               "application/json": {
                 "schema": {
                   "additionalProperties": true,
-                  "title": "Response Rotate Admin Code V1 Workspace Code Post",
+                  "title": "Response Generate Admin Code V1 Workspace Code Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Generate Admin Code"
+      }
+    },
+    "/v1/workspace/code/rotate": {
+      "post": {
+        "operationId": "rotate_admin_code_v1_workspace_code_rotate_post",
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Rotate Admin Code V1 Workspace Code Rotate Post",
                   "type": "object"
                 }
               }
@@ -2079,6 +4041,114 @@
           }
         },
         "summary": "Rotate Admin Code"
+      }
+    },
+    "/v1/workspace/held-documents": {
+      "get": {
+        "operationId": "held_documents_v1_workspace_held_documents_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  "title": "Response Held Documents V1 Workspace Held Documents Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Held Documents"
+      }
+    },
+    "/v1/workspace/held-documents/{doc_id}": {
+      "delete": {
+        "operationId": "delete_held_v1_workspace_held_documents__doc_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "doc_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Doc Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete Held"
+      }
+    },
+    "/v1/workspace/held-documents/{doc_id}/reassign": {
+      "post": {
+        "operationId": "reassign_held_v1_workspace_held_documents__doc_id__reassign_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "doc_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Doc Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReassignBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Reassign Held V1 Workspace Held Documents  Doc Id  Reassign Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Reassign Held"
       }
     },
     "/v1/workspace/matters": {
@@ -2142,61 +4212,9 @@
         "summary": "Matters Create"
       }
     },
-    "/v1/workspace/matters/{matter_id}/grants": {
-      "post": {
-        "operationId": "grants_set_v1_workspace_matters__matter_id__grants_post",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "matter_id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "title": "Matter Id",
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/GrantBody"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Grants Set V1 Workspace Matters  Matter Id  Grants Post",
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Grants Set"
-      }
-    },
-    "/v1/workspace/matters/{matter_id}/grants/{user_id}": {
+    "/v1/workspace/matters/{matter_id}": {
       "delete": {
-        "operationId": "grants_revoke_v1_workspace_matters__matter_id__grants__user_id__delete",
+        "operationId": "matter_close_v1_workspace_matters__matter_id__delete",
         "parameters": [
           {
             "in": "path",
@@ -2207,16 +4225,6 @@
               "title": "Matter Id",
               "type": "string"
             }
-          },
-          {
-            "in": "path",
-            "name": "user_id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "title": "User Id",
-              "type": "string"
-            }
           }
         ],
         "responses": {
@@ -2224,10 +4232,8 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": {
-                    "type": "string"
-                  },
-                  "title": "Response Grants Revoke V1 Workspace Matters  Matter Id  Grants  User Id  Delete",
+                  "additionalProperties": true,
+                  "title": "Response Matter Close V1 Workspace Matters  Matter Id  Delete",
                   "type": "object"
                 }
               }
@@ -2245,12 +4251,50 @@
             "description": "Validation Error"
           }
         },
-        "summary": "Grants Revoke"
-      }
-    },
-    "/v1/workspace/matters/{matter_id}/walls": {
-      "post": {
-        "operationId": "walls_create_v1_workspace_matters__matter_id__walls_post",
+        "summary": "Matter Close"
+      },
+      "get": {
+        "operationId": "matter_get_v1_workspace_matters__matter_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "matter_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Matter Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Matter Get V1 Workspace Matters  Matter Id  Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Matter Get"
+      },
+      "patch": {
+        "operationId": "matter_update_v1_workspace_matters__matter_id__patch",
         "parameters": [
           {
             "in": "path",
@@ -2267,7 +4311,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/WallBody"
+                "$ref": "#/components/schemas/MatterPatch"
               }
             }
           },
@@ -2279,7 +4323,7 @@
               "application/json": {
                 "schema": {
                   "additionalProperties": true,
-                  "title": "Response Walls Create V1 Workspace Matters  Matter Id  Walls Post",
+                  "title": "Response Matter Update V1 Workspace Matters  Matter Id  Patch",
                   "type": "object"
                 }
               }
@@ -2297,12 +4341,12 @@
             "description": "Validation Error"
           }
         },
-        "summary": "Walls Create"
+        "summary": "Matter Update"
       }
     },
-    "/v1/workspace/members": {
+    "/v1/workspace/operator-access-requests": {
       "get": {
-        "operationId": "list_members_v1_workspace_members_get",
+        "operationId": "workspace_operator_requests_v1_workspace_operator_access_requests_get",
         "responses": {
           "200": {
             "content": {
@@ -2312,7 +4356,216 @@
                     "additionalProperties": true,
                     "type": "object"
                   },
-                  "title": "Response List Members V1 Workspace Members Get",
+                  "title": "Response Workspace Operator Requests V1 Workspace Operator Access Requests Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Workspace Operator Requests"
+      }
+    },
+    "/v1/workspace/operator-access-requests/{request_id}/{action}": {
+      "post": {
+        "operationId": "workspace_operator_decide_v1_workspace_operator_access_requests__request_id___action__post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "request_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Request Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "action",
+            "required": true,
+            "schema": {
+              "title": "Action",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Workspace Operator Decide V1 Workspace Operator Access Requests  Request Id   Action  Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Workspace Operator Decide"
+      }
+    },
+    "/v1/workspace/policy": {
+      "get": {
+        "operationId": "workspace_policy_v1_workspace_policy_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Workspace Policy V1 Workspace Policy Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Workspace Policy"
+      },
+      "patch": {
+        "operationId": "workspace_policy_update_v1_workspace_policy_patch",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PolicyBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Workspace Policy Update V1 Workspace Policy Patch",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Workspace Policy Update"
+      }
+    },
+    "/v1/workspace/review-queue": {
+      "get": {
+        "operationId": "reviews_list_v1_workspace_review_queue_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  "title": "Response Reviews List V1 Workspace Review Queue Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Reviews List"
+      }
+    },
+    "/v1/workspace/review-queue/{task_id}/close": {
+      "post": {
+        "operationId": "reviews_close_v1_workspace_review_queue__task_id__close_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReviewBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "title": "Response Reviews Close V1 Workspace Review Queue  Task Id  Close Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Reviews Close"
+      }
+    },
+    "/v1/workspace/tenants": {
+      "get": {
+        "operationId": "list_members_v1_workspace_tenants_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  "title": "Response List Members V1 Workspace Tenants Get",
                   "type": "array"
                 }
               }
@@ -2323,9 +4576,68 @@
         "summary": "List Members"
       }
     },
-    "/v1/workspace/members/{membership_id}/{action}": {
+    "/v1/workspace/tenants/{membership_id}": {
+      "delete": {
+        "operationId": "remove_member_v1_workspace_tenants__membership_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "membership_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Membership Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/RowReason"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Remove Member V1 Workspace Tenants  Membership Id  Delete",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Remove Member"
+      }
+    },
+    "/v1/workspace/tenants/{membership_id}/{action}": {
       "post": {
-        "operationId": "decide_member_v1_workspace_members__membership_id___action__post",
+        "operationId": "decide_member_v1_workspace_tenants__membership_id___action__post",
         "parameters": [
           {
             "in": "path",
@@ -2347,13 +4659,30 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/RowReason"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "content": {
               "application/json": {
                 "schema": {
                   "additionalProperties": true,
-                  "title": "Response Decide Member V1 Workspace Members  Membership Id   Action  Post",
+                  "title": "Response Decide Member V1 Workspace Tenants  Membership Id   Action  Post",
                   "type": "object"
                 }
               }
@@ -2372,6 +4701,171 @@
           }
         },
         "summary": "Decide Member"
+      }
+    },
+    "/v1/workspace/tenants/{user_id}/grants": {
+      "put": {
+        "operationId": "grants_set_v1_workspace_tenants__user_id__grants_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "user_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "User Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GrantBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Grants Set V1 Workspace Tenants  User Id  Grants Put",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Grants Set"
+      }
+    },
+    "/v1/workspace/tenants/{user_id}/grants/preview": {
+      "post": {
+        "operationId": "grants_preview_v1_workspace_tenants__user_id__grants_preview_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "user_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "User Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PreviewBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Grants Preview V1 Workspace Tenants  User Id  Grants Preview Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Grants Preview"
+      }
+    },
+    "/v1/workspace/walls": {
+      "get": {
+        "operationId": "walls_list_v1_workspace_walls_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  "title": "Response Walls List V1 Workspace Walls Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Walls List"
+      },
+      "post": {
+        "operationId": "walls_create_v1_workspace_walls_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WallBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Walls Create V1 Workspace Walls Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Walls Create"
       }
     }
   }

@@ -27,6 +27,7 @@ import lmqa_audit
 from ingestion.jobs import JobQueue
 from ingestion.parsers import ParseError, detect_type
 from ingestion.pipeline import Ingestor
+from lmqa_audit.alerts import hour_bucket, raise_alert_safely
 from lmqa_db import Claims, Database, Scope
 from lmqa_keys import Field, FieldCipher
 from lmqa_models.contracts import feature_enabled
@@ -38,7 +39,7 @@ from lmqa_objectstore import ObjectStore
 # title and filename are stored sealed with the document key (title_ct, filename_ct; lmqa_keys, R-51.3).
 COLUMNS = (
     "id, org_id, workspace_id, title_ct, filename_ct, file_type, size_bytes, visibility, status, error, notes,"
-    " page_count, chunk_count, structure, created_at, updated_at, owner_id"
+    " page_count, chunk_count, structure, created_at, updated_at, owner_id, lifecycle, matter_id, tier"
 )
 SHARE_ADMIN = "admin"  # what a member sends to mean "my workspace admin"; resolved here, never trusted as an ID
 MAX_SHARES = 200
@@ -153,6 +154,8 @@ class DocumentService:
                 {
                     "id": doc_id,
                     "owner_id": owner_id,
+                    # Task 23.5: the lifecycle (`ocr_review` opens the review screen), matter and tier controls.
+                    "matter_id": str(r["matter_id"]) if r.get("matter_id") else None,
                     "owner": owner["label"],
                     "owner_role": owner["role"],
                     "mine": mine,
@@ -333,6 +336,7 @@ class DocumentService:
                     )
         except psycopg.errors.InsufficientPrivilege as exc:
             self._store.delete(key)
+            self._alert_policy_rejected(p)
             raise Forbidden("You are not allowed to add or share this document.") from exc
         except BaseException:
             self._store.delete(key)
@@ -445,6 +449,7 @@ class DocumentService:
                             [(m.org_id, m.workspace_id, doc_id, p.user_id, u) for u in recipients],
                         )
         except psycopg.errors.InsufficientPrivilege as exc:  # tier ceiling or share target (RLS)
+            self._alert_policy_rejected(p)
             raise Forbidden("You are not allowed to add or share this document.") from exc
         return {
             "document": self._shape([row], {doc_id: recipients}, p)[0],
@@ -518,6 +523,19 @@ class DocumentService:
             # After commit; a crash before this is picked up by resume_pending (status `processing`).
             self._ingestor.submit(doc_id)
         return self.get(p, doc_id)
+
+    def _alert_policy_rejected(self, p: Principal) -> None:
+        """R-63.1: a write rejected by a row-level policy (SQLSTATE 42501) is a detection signal. Its own
+        transaction (the rejected one is aborted); user and workspace IDs and the hour only, one alert per user and
+        hour. A lost alert is logged and the caller still gets its 403."""
+        m = p.membership
+        raise_alert_safely(
+            lambda: self._db.scoped(p.user_id),
+            "policy_write_rejected",
+            org_id=m.org_id if m else None,
+            workspace_id=m.workspace_id if m else None,
+            subject=f"{p.user_id}:{hour_bucket()}",
+        )
 
     def _fail_upload(self, row: dict[str, Any], reason: str) -> None:
         from ingestion.lifecycle import advance

@@ -324,12 +324,15 @@ class ScopeAdmin:
         return dict(row)
 
     def end_exception(self, p: Principal, exception_id: str) -> None:
-        org_id, ws = _require_admin(p)
+        """The admin ends any of the workspace's exceptions; a tenant only their own (task 23.4, R-75.2)."""
+        own = p.membership is not None and p.membership.role == "tenant"
+        org_id, ws = _require_tenant(p) if own else _require_admin(p)
         with self._conn() as conn:
             done = conn.execute(
                 "update access_exceptions set state = 'revoked', revoked_at = now()"
-                " where id = %s and workspace_id = %s and state = 'active'",
-                [exception_id, ws],
+                " where id = %s and workspace_id = %s and state = 'active'"
+                " and (%s::uuid is null or user_id = %s::uuid)",
+                [exception_id, ws, p.user_id if own else None, p.user_id if own else None],
             ).rowcount
             if not done:
                 raise NotFound("not found")
@@ -341,7 +344,7 @@ class ScopeAdmin:
                 action="emergency.ended",
                 target_type="access_exception",
                 target_id=exception_id,
-                payload={},
+                payload={"by": "tenant" if own else "admin"},
             )
 
     def close_review(self, p: Principal, task_id: str, outcome: str) -> None:

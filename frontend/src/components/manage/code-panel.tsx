@@ -3,9 +3,10 @@
 import { Check, Copy, KeyRound, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 
-import { Alert, Button, Card, Modal } from "@/components/ui";
+import { Alert, Button, Card, ErrorAlert, Modal } from "@/components/ui";
 import { LocalTime } from "@/components/local-time";
-import { api, errorMessage } from "@/lib/api-client";
+import { JoinPolicySelector } from "@/components/manage/workspace-policy";
+import { api, failure, type Failure } from "@/lib/api-client";
 import type { CodeInfo, NewCode } from "@/lib/types";
 
 // The plaintext code is shown once, copied with a button, and cleared from state when the dialog closes
@@ -15,13 +16,13 @@ export function CodePanel({ kind }: { kind: "org" | "admin" }) {
   const [info, setInfo] = useState<CodeInfo | null | undefined>(undefined);
   const [fresh, setFresh] = useState<NewCode | null>(null);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | Failure | null>(null);
 
   const load = useCallback(async () => {
     try {
       setInfo(await api.get<CodeInfo | null>(path));
     } catch (e) {
-      setError(errorMessage(e));
+      setError(failure(e));
     }
   }, [path]);
 
@@ -33,10 +34,11 @@ export function CodePanel({ kind }: { kind: "org" | "admin" }) {
     setBusy(true);
     setError(null);
     try {
-      setFresh(await api.post<NewCode>(path));
+      // §15.4, §15.6: generate when no code is live, rotate when one is; both return the new code once.
+      setFresh(await api.post<NewCode>(info ? `${path}/rotate` : path));
       await load();
     } catch (e) {
-      setError(errorMessage(e));
+      setError(failure(e));
     } finally {
       setBusy(false);
     }
@@ -75,9 +77,10 @@ export function CodePanel({ kind }: { kind: "org" | "admin" }) {
             </dl>
           )}
           {info === null && <p className="mt-3 text-xs text-ink-500">No active code yet.</p>}
+          {kind === "admin" && <JoinPolicySelector />}
           {error && (
             <div className="mt-3">
-              <Alert>{error}</Alert>
+              <ErrorAlert error={error} />
             </div>
           )}
         </div>

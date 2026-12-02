@@ -3,7 +3,7 @@ name = "lmqa-auth"
 version = "0.1.0"
 description = "Auth0 access-token verification (blueprint 8, G3.1)."
 requires-python = ">=3.14"
-dependencies = ["lmqa-models", "pyjwt[crypto]>=2.15", "httpx>=0.28"]
+dependencies = ["lmqa-models", "pyjwt[crypto]>=2.15", "httpx>=0.28", "fastapi>=0.165"]
 
 [tool.uv.sources]
 lmqa-models = { workspace = true }

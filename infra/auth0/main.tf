@@ -210,6 +210,7 @@ resource "auth0_client_grant" "identity_m2m" {
     "read:organization_member_roles", "create:organization_member_roles", "delete:organization_member_roles",
     "create:organization_connections", "read:roles", "read:users", "update:users", "delete:refresh_tokens",
     "delete:sessions", "read:users_app_metadata", "update:users_app_metadata",
+    "read:authentication_methods", # task 23.3: authenticator counts (identity.account_api), read-only
   ]
 }
 data "auth0_tenant" "current" {}

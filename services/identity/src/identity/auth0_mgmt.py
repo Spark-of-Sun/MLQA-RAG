@@ -33,6 +33,7 @@ SCOPES = frozenset(
         "update:users",
         "delete:refresh_tokens",
         "delete:sessions",
+        "read:authentication_methods",  # task 23.3: authenticator counts, read-only (identity.account_api)
         "read:users_app_metadata",
         "update:users_app_metadata",
     }
@@ -226,6 +227,11 @@ class Auth0Management:
         sub = quote(user_sub, safe="")
         self._call("DELETE", f"/users/{sub}/refresh-tokens", ok=(200, 202, 204, 404))
         self._call("DELETE", f"/users/{sub}/sessions", ok=(200, 202, 204, 404))
+
+    def authentication_methods(self, user_sub: str) -> list[dict[str, Any]]:
+        """The user's enrolled authentication methods (read-only; task 23.3 syncs their counts and types)."""
+        rows = self._call("GET", f"/users/{quote(user_sub, safe='')}/authentication-methods")
+        return [r for r in rows or [] if isinstance(r, dict)]
 
     def set_app_metadata(self, user_sub: str, metadata: dict[str, Any]) -> None:
         self._call("PATCH", f"/users/{quote(user_sub, safe='')}", json={"app_metadata": metadata})

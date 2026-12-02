@@ -17,8 +17,8 @@ from typing import Any
 import pytest
 
 import lmqa_audit
-from gateway import query_flow
-from gateway.query_flow import QueryFlow
+from gateway_inprocess import query_flow
+from gateway_inprocess.query_flow import QueryFlow
 
 pytestmark = [pytest.mark.unit, pytest.mark.stage3]
 
