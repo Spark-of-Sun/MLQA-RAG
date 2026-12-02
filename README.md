@@ -1,107 +1,182 @@
-# legal-medical-qa (MVP)
+# Cyte: verified question answering over legal and medical documents
 
-Questions over legal and medical documents, answered only with machine-verified, page- and clause-level citations.
-Unsupported sentences are removed before anyone sees them; when the documents do not answer, the system refuses.
-Design: `project-blueprint/` (v3.1). What this MVP builds, and what it defers, is in [docs/mvp.md](docs/mvp.md);
-the production build and its status (written, switched on, proven) is in [docs/production.md](docs/production.md).
-The product is called **Cyte** (by Onekami); the customer guide is [docs/user-guide.md](docs/user-guide.md).
-The public website (Home, Product, Industries, Security, Pricing, Docs, Company, Contact) is served by the same
-Next.js app, in `frontend/src/app/(site)/`. The docs at `/docs` are written from the blueprint
-(`frontend/src/lib/docs.ts`): public pages for everyone, the rest only for the roles they concern (a Super Admin reads
-all; an admin reads admin and member pages; a member reads member pages). Access is decided on the server from the
-gateway's role, and a page you may not read shows a lock on the page itself, nowhere else.
+Cyte answers questions from a team's own legal and medical documents, and every sentence of an answer must quote the
+page and clause it comes from. A sentence that its cited passage does not support is removed before anyone sees it.
+When the documents do not answer the question, Cyte says so instead of guessing.
 
-Deploying to https://onekami.site (Cloudflare Workers for the website, a Linode with Docker and a Cloudflare Tunnel
-for the API, local embeddings) is described in [docs/deploy.md](docs/deploy.md), on the `deployed` branch.
+Cyte is made by Onekami and runs at https://onekami.site. This repository (`legal-medical-qa`) holds the whole
+system: the API and its services, the database schema and policies, the website and product screens, the test corpus
+and the evaluation harness.
 
-## Run it on localhost
+- **Run it on your own computer:** [local-deploy.md](local-deploy.md)
+- **How customers use it:** [docs/user-guide.md](docs/user-guide.md)
 
-Prerequisites: Docker (your user in the `docker` group), [uv](https://docs.astral.sh/uv/), Node 24 and pnpm.
+## What it does
 
-1. **Settings.** Put your Auth0 and Gemini values in `.env`. `example-env.txt` in the repo root lists every setting
-   with placeholders (it is kept on your machine and not committed; ask a teammate for a copy);
-   `make doctor` names any setting that is missing. Local-only secrets (database passwords, join-code pepper,
-   session secret) are generated for you.
-   **Answer model:** set `LLM_PROVIDER` and `LLM_MODEL` in `.env` and restart; no code change. Providers: `gemini`
-   (default), `anthropic`, `openai`, `groq`, `openrouter`, `deepseek`, `mistral`, `together`, `ollama` (local),
-   or `openai_compatible` with `LLM_BASE_URL`. Set the provider's key (for example `GROQ_API_KEY`).
-   `LLM_FALLBACK_MODELS` may mix providers: `gemini-3.5-flash-lite,anthropic:<model>`. Embeddings always use
-   Gemini, so `GEMINI_API_KEY` is required whichever provider answers.
-2. **Auth0 dashboard** (once):
-   - Applications → your *Regular Web Application*:
-     Allowed Callback URLs `http://localhost:3000/auth/callback`, Allowed Logout URLs `http://localhost:3000`,
-     Allowed Web Origins `http://localhost:3000`.
-   - Applications → APIs: an API whose *Identifier* equals `AUTH0_AUDIENCE_MAIN`, signing algorithm RS256.
-3. **Start:**
+- **Organizations and workspaces.** An organization (a law firm, a hospital) has workspaces, for example one per
+  practice group or department. Three roles: the **Super Admin** owns the organization and manages admins, an
+  **Admin** runs one workspace, and a **Member** works inside it.
+- **Joining by code.** People join with one-time invite codes and are approved by the role above them. Every role and
+  status lives in the database; nothing is trusted from the sign-in token.
+- **Private by default.** A member's uploads are private. Who can read a document is decided in one place, inside
+  PostgreSQL. The Super Admin has no path to documents or questions at all.
+- **Cited answers.** Questions are answered only from passages the asker is allowed to read. Each sentence carries
+  citations that open the exact highlighted passage, with the checks it passed.
+- **Audit.** Every action is written to an append-only, hash-chained audit trail that any role can verify.
 
-   ```sh
-   make setup     # dependencies, local secrets, PostgreSQL 18 + pgvector in Docker, migrations
-   make doctor    # checks settings, database, Auth0, the answer models and embeddings; prints names, never values
-   make start     # production build; app on http://localhost:3000, API on http://127.0.0.1:8000
-   ```
+## How an answer is made
 
-   `make dev` runs the same with hot reload. Ctrl+C stops both processes.
+1. **Ingestion.** PDF, DOCX, HTML, XML (JATS, drug labels, eCFR) and text files are parsed into structure-aware
+   passages (sections, clauses, tables) with page numbers, then embedded for search.
+2. **Retrieval.** Hybrid search over meaning, wording and exact identifiers (section numbers, drug names), fused and
+   re-ranked by a cross-encoder. Only passages the asker may read are candidates, enforced by row-level security.
+   The chosen passages are written to a **retrieval ledger** with their hashes and ranks.
+3. **Generation.** A language model drafts the answer from the ledger passages only, under short request-local
+   aliases, with a versioned prompt whose hash is recorded.
+4. **Validation.** A deterministic citation validator checks every sentence:
 
-## Demo walkthrough (about 5 minutes)
+   | Check | Rule |
+   | --- | --- |
+   | V1 | Citation format is valid |
+   | V2 | The cited source was retrieved for this question |
+   | V3 | The source has not changed since retrieval |
+   | V4 | The sentence is cited |
+   | V5 | Numbers and dates match the source |
+   | V6 | The source entails the claim |
+   | V7 | A refusal uses the canonical wording |
+   | V8 | The citation resolves to a page and section |
 
-1. Open http://localhost:3000 → **Get started** → sign up → **Create an organization**. You are its Super Admin.
-2. **Manage admins → Generate code.** Copy the invite link (the code is shown once).
-3. In a private window, open the link, sign up with a second account and send the join request; approve it in
-   the first window. The second account now runs a workspace.
-4. As that admin: `make corpus` (downloads the real public documents, SHA-256 checked), then
-   `make load-corpus EMAIL=<admin email> DOMAIN=legal` (or upload files in **Library**).
-5. **Ask**: for example "When must the severance benefit be paid?". Click a citation number to see the exact
-   highlighted passage; open *verification details* to see each check. Ask a follow-up in the same chat ("and what
-   must the Executive sign first?"): it is understood from the conversation, and the answer is still checked against
-   the documents. Ask something the documents do not cover to see the refusal.
-   Chats work like any chat app: the sidebar lists your chats (renamable, deletable), **New chat** starts a fresh
-   one, and opening a chat continues where you left off. Chats are private to their author, even from the admin.
-6. **Manage members → Generate code** to invite a member. A member's uploads are private unless they tick
-   **Share with my workspace admin**; the admin shares each upload with the whole workspace, with selected members,
-   or with no one. The Library's Access column says who shared each document. Manage members shows each member's
-   documents, documents shared with you, questions asked and approximate tokens; click a member for their profile.
-7. **Profile** lets everyone edit their name, job title, department and phone. **Audit trail** has sections per role
-   (a member: All activity, Library, Chats) with filters for event, person, dates and free text; the filters are
-   kept in the URL. **Verify hash chain** works for every role.
+5. **Release.** Only sentences that pass are released, after the audit event is committed. A removed sentence
+   leaves a visible marker. If nothing passes, the answer is a refusal.
 
-## Verify without a browser
+## Architecture
 
-```sh
-make demo       # 94 checks: onboarding A/B/C, approvals, uploads, sharing, RLS isolation, cited answers, refusals,
-                # chats, profiles, audit sections and filters, suspension, audit chain and tamper detection;
-                # real Gemini, separate lmqa_demo database
-make demo-web   # 56 checks: signed-in browsers against the built frontend (role routing, 404s, BFF, CSP,
-                # no tokens in pages, docs access by role); run `make build` first
-make eval       # retrieval quality on the public corpus (recall@k, MRR, nDCG, abstention) for three
-                # pipeline configurations, checked against eval/floors.toml; ARGS=--answers adds end-to-end answers
-make lint       # ruff format + ruff check + TypeScript
+The design is the Cyte master system design (v3.1), summarized in
+[.kiro/specs/legal-medical-qa/design.md](.kiro/specs/legal-medical-qa/design.md) with its requirements in
+[requirements.md](.kiro/specs/legal-medical-qa/requirements.md). Its core rule: **Auth0 authenticates, PostgreSQL
+authorizes** ([ADR 0003](docs/adr/0003-auth0-authenticates-postgres-authorizes.md)).
+
+```mermaid
+flowchart LR
+  B[Browser] -- session cookie --> FE[frontend :3000<br/>Next.js BFF]
+  FE -- Auth0 access token --> GW[gateway :8000]
+  GW -- context token --> ID[identity :8005]
+  GW -- context token --> ING[ingestion :8001]
+  GW -- context token --> RET[retrieval :8002]
+  GW -- context token --> GEN[generation :8003]
+  GW -- context token --> VAL[citation_validator :8004]
+  GW -- context token --> AUD[audit :8007]
+  OPS[ops :8006<br/>separate ingress] --> ID
+  subgraph Stores
+    PG[(PostgreSQL 18<br/>FORCE RLS)]
+    QD[(Qdrant)]
+    VK[(Valkey)]
+    S3[(SeaweedFS / S3)]
+    KMS[(OpenBao / AWS KMS)]
+  end
+  GW & ID & ING & RET & GEN & VAL & AUD --> PG
+  ING & RET --> QD
+  ING --> S3
+  ID & ING & RET & GEN & AUD --> KMS
+  GW & FE --> VK
 ```
 
-Nothing is simulated, sign-in included. `make demo`, `make demo-web` and `make eval` use real accounts in the
-Auth0 tenant; no local key signs tokens. They need `AUTH0_DOMAIN`, `AUTH0_AUDIENCE_MAIN`, `AUTH0_CLIENT_ID_HARNESS`
-and `AUTH0_CLIENT_SECRET_HARNESS`, and each account signed in once through Universal Login with the auth harness:
+| Component | Responsibility |
+| --- | --- |
+| **frontend** | Next.js 16 website and product screens. The BFF is the only holder of tokens; the browser gets an opaque session cookie. Strict nonce-based CSP |
+| **gateway** | The only public API. Checks every route against `contracts/authz-matrix.yaml` (a role not listed gets 404, so a route's existence is not revealed), orchestrates the query flow and releases validated sentences |
+| **identity** | Organizations, workspaces, memberships, join codes, approvals and state machines (control plane: no access to documents) |
+| **ingestion** | Upload, scanning, parsing, chunking and indexing, with an outbox and reconciler for the vector index |
+| **retrieval** | Hybrid search and re-ranking under the asker's scope; sole writer of the retrieval ledger |
+| **generation** | Prompting and the language model call, with per-organization provider, budget and token limits |
+| **citation_validator** | Checks V1 to V8 on every sentence; no generative model |
+| **audit** | Hash-chained audit events, sealed payloads, anchoring and retention |
+| **ops** | Operator plane with just-in-time access, on its own ingress and identity provider |
 
-```sh
-uv run python tools/auth_harness.py serve &
-uv run python tools/auth_harness.py url --label demo-alice   # open the URL and sign in as that account
+**Planes.** The data plane (ingestion, retrieval, generation, validator, audit reader) handles content. The control
+plane (identity) has no database grant on documents, passages, the ledger or audit payloads. The operations plane is
+separate again.
+
+**Security model.**
+
+- **Authorization in the database.** Every table has FORCE row-level security. Each service connects with its own
+  role, which owns nothing and cannot bypass RLS; services refuse to start if any role could. Context is set per
+  transaction, so a pooled connection never carries one person's scope into the next request.
+- **One access decision.** The rule is written once in SQL, mirrored by the vector-store filter and checked against
+  an independent Python oracle in tests.
+- **Encryption.** Contact details, document titles, passages, questions and answers are encrypted per column with
+  AES-256-GCM, under per-organization keys held in OpenBao locally or AWS KMS. Each ciphertext is bound to its row and
+  scope, so a copied value does not decrypt elsewhere.
+- **Audit.** There is one hash chain per workspace plus a control chain per organization, in monthly partitions. A
+  trigger blocks UPDATE and DELETE, and anyone can verify the chain.
+- **Contracts as source of truth.** The authorization matrix, OpenAPI document, state machines and feature flags
+  live in `contracts/`. Code and tests are checked against them, and the gateway refuses to start on drift.
+
+Decisions are recorded in [docs/adr/](docs/adr/): service split, tenancy, vector isolation, key hierarchy, delivery
+and validator, context tokens, audit sealing, object store, queue and toolchain.
+
+## Implementation status
+
+The design is built stage by stage (`stages.toml`, `make gate`). Each production capability sits behind a flag in
+`contracts/features.toml` and stays off until the gates bound to it pass.
+
+| Area | Running today | Written, switched off by flag |
+| --- | --- | --- |
+| Deployment | Service packages run inside one gateway process | Separate deployables with context tokens (`context_tokens`) |
+| Authorization | FORCE RLS, per-service NOBYPASSRLS roles, 404 for unlisted routes | Matters, tiers and ethical walls (`matters_walls_tiers`), two-person governance (`governance_requests`) |
+| Sign-in | Auth0 Universal Login, roles from PostgreSQL | Auth0 Organizations, passkeys and step-up (`auth0_organizations`), server-side sessions (`server_side_sessions`) |
+| Search | pgvector and PostgreSQL full text, local ONNX re-ranker | Qdrant behind `lmqa_vectorstore` (`qdrant_vectors`), self-hosted embeddings (`self_hosted_models`) |
+| Validation | V1 to V8, with V6 by a model entailment pass that can only remove sentences | Pinned NLI model for V6 (`pinned_nli_validator`) |
+| Delivery | Whole answer validated, then returned | Sentence-by-sentence streaming with signed verdicts (`sentence_streaming`) |
+| Keys | Column encryption under per-organization keys in OpenBao | KeyGuard and crypto-shredding (`envelope_encryption`) |
+| Files | Originals on local disk | Encrypted S3 object store (`object_store`), ClamAV and OCR (`malware_scan_ocr`) |
+| Audit | Per-workspace chains, monthly partitions, verification | Hourly anchoring to an Object Lock bucket (needs AWS), operator plane (`operator_plane`) |
+
+The open deviations from the design are listed in [docs/mvp.md](docs/mvp.md), and the status of each stage in
+[docs/production.md](docs/production.md).
+
+## Repository layout
+
 ```
-
-Labels: `demo-alice`, `demo-bob`, `demo-carol`, `demo-dave`, `demo-erin`, `demo-frank` (`make demo`),
-`demo-newcomer` (`make demo-web`), `eval-owner`, `eval-admin` (`make eval`). The stored refresh token keeps each
-session alive (`tools/real_identity.py`); a missing variable or label stops the command with a message naming it.
-
-## Layout (blueprint 18)
-
-```
-contracts/      authz-matrix.yaml (route allow-list; the gateway refuses to start on drift), state-machines.yaml
-db/             migrations/ (schema), policies/ (RLS, helpers, audit chain), roles/ (grants)
-libs/           lmqa_models  lmqa_db  lmqa_audit  lmqa_auth  lmqa_security  lmqa_vectorstore  lmqa_objectstore
-services/       gateway  identity  ingestion  retrieval  generation  citation_validator  audit
+contracts/      authz-matrix.yaml, openapi/, state-machines.yaml, features.toml, claims/, schemas/
+db/             migrations/ (schema, applied by Alembic), policies/ (RLS, helpers, audit chain), roles/ (grants)
+libs/           lmqa_models   settings, contracts, errors, principals
+                lmqa_db       per-service pools, scoped transactions, migrations
+                lmqa_auth     Auth0 token verification, context tokens
+                lmqa_keys     key providers (OpenBao, AWS KMS), column encryption, key ring
+                lmqa_audit    audit append and sealing
+                lmqa_security redaction, join codes, sealing
+                lmqa_vectorstore, lmqa_objectstore, lmqa_testing (access oracle, strategies)
+services/       gateway  identity  ingestion  retrieval  generation  citation_validator  audit  ops
+frontend/       Next.js 16: src/app/(site) website, (onboarding|app|account|super-admin|workspace-admin) product
+                screens, api/backend (BFF), api/contact (contact form)
 prompts/        templates/, few_shot_examples/, registry.toml (hashed into every answer's audit record)
-frontend/       Next.js 16: src/proxy.ts, src/app/(site) public website, (onboarding|app|account|super-admin|
-                workspace-admin) product screens, api/backend (BFF); public/ icons and the Onekami logo
 corpus/         manifest.toml (URL, licence, SHA-256) and fetchers.py; data/ is fetched, not committed
-tools/          doctor, gen_env, db_migrate, load_corpus, dev, demo, demo_web, real_identity, auth_harness, withenv
+eval/           retrieval and answer evaluation against eval/floors.toml
+infra/          Dockerfiles, compose configuration, Auth0 (OpenTofu), AWS, KeyGuard
+tests/          contract/, integration/, controls/ (planted-fault negative controls)
+tools/          doctor, gen_env, db_migrate, gatekeeper, load_corpus, demo, auth_harness, export_openapi
+docs/           deploy.md (onekami.site), user-guide.md, adr/, runbooks/, versions.md
 ```
 
-`make help` lists every target. `make db-reset` deletes all local data and starts with an empty database.
+## Documentation
+
+| Document | Contents |
+| --- | --- |
+| [local-deploy.md](local-deploy.md) | Run Cyte on your own computer |
+| [docs/deploy.md](docs/deploy.md) | Deploy to a server behind Cloudflare (how onekami.site runs) |
+| [docs/user-guide.md](docs/user-guide.md) | The customer guide |
+| [.kiro/specs/legal-medical-qa/](.kiro/specs/legal-medical-qa/) | Design, requirements and task plan |
+| [docs/adr/](docs/adr/) | Architecture decision records |
+| [docs/runbooks/](docs/runbooks/) | Operational runbooks (key rotation, restore, stuck ingestion and more) |
+| [docs/versions.md](docs/versions.md) | Pinned versions of every tool and dependency |
+
+## Licence
+
+Copyright 2026 Ganpati Kumar Sah. This code is source-available under the
+[PolyForm Noncommercial License 1.0.0](LICENSE.md): you may use, study and change it for personal and other
+noncommercial purposes (including use by charities, schools, public research bodies and government institutions).
+**Commercial use is not permitted** without a separate licence; write to contact@onekami.site.
+
+If you share the code, include `LICENSE.md` and the `Required Notice:` line in `NOTICE`. Third-party packages keep
+their own licences, and the documents under `corpus/` keep the licences listed in `corpus/manifest.toml`.

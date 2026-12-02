@@ -17,7 +17,7 @@ owns = [
   "pyproject.toml", "uv.lock", ".python-version", "Makefile", "stages.toml", "STAGE", "compose*.yaml",
   ".env.example", ".gitignore", ".gitattributes", ".editorconfig", ".gitleaksignore", ".gitleaks.toml", ".githooks/**",
   ".kiro/**", "project-blueprint/**",
-  ".pre-commit-config.yaml", "conftest.py", "README.md", "tools/**", "infra/compose/**", "infra/auth0/**",
+  ".pre-commit-config.yaml", "conftest.py", "README.md", "local-deploy.md", "LICENSE.md", "NOTICE", "tools/**", "infra/compose/**", "infra/auth0/**",
   "corpus/**", "contracts/**", ".github/**", "docs/**", "tests/contract/**", "tests/controls/**",
   "tests/controls.md", "tests/integration/test_stage0_*", "libs/lmqa_testing/**",
   "libs/lmqa_models/pyproject.toml", "libs/lmqa_models/src/lmqa_models/envfile.py",

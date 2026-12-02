@@ -4,6 +4,8 @@ name = "legal-medical-qa"
 version = "0.1.0"
 description = "Cited, verified question answering over legal and medical documents (MVP)."
 requires-python = ">=3.14"
+license = "PolyForm-Noncommercial-1.0.0"
+license-files = ["LICENSE.md", "NOTICE"]
 dependencies = ["gateway", "ops"]
 
 [dependency-groups]
