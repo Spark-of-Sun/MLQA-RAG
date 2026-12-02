@@ -13,6 +13,11 @@ routes:
   - { method: GET,    path: /v1/health,                               roles: [public] }
   - { method: GET,    path: /v1/me,                                   roles: [authenticated] }
 
+  # Contact form on the public website (frozen with it, DEV-21). Visitors are not signed in; the website's server calls
+  # these through the Cloudflare Access service token and sends the emails itself.
+  - { method: POST,   path: /v1/contact-messages,                     roles: [public], feature: public_site }
+  - { method: POST,   path: "/v1/contact-messages/{message_id}/delivery", roles: [public], feature: public_site }
+
   # Profile: everyone edits their own; an admin reads members' profiles through Manage Members.
   # Frozen MVP-only feature (DEV-21, pending Q-04): 404 while `profiles` is off.
   - { method: GET,    path: /v1/profile,                              roles: [super_admin, admin, tenant], feature: profiles }

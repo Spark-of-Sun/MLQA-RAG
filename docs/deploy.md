@@ -192,9 +192,26 @@ Workers & Pages → `onekami-site` → Settings → Variables and Secrets. Add a
 | `AUTH0_SESSION_SECRET` | a new value from `openssl rand -hex 32` |
 | `CF_ACCESS_CLIENT_ID` | service token Client ID (step 5) |
 | `CF_ACCESS_CLIENT_SECRET` | service token Client Secret (step 5) |
+| `RESEND_API_KEY_ONEKAMI_CONTACT_PAGE_SEND_ONLY` | Resend API key with **Sending access** only, for the contact form |
 
 `APP_BASE_URL`, `LMQA_API_INTERNAL_URL` and `AUTH0_AUDIENCE_MAIN` are set in `wrangler.jsonc`. Saving a secret deploys
 a new version at once.
+
+### Contact form
+
+`/contact` posts to the Worker (`frontend/src/app/api/contact/route.ts`). The Worker stores the visitor's email address
+and the two options through the API (`POST /v1/contact-messages`, table `contact_messages`, the address encrypted), then
+sends two plain-text emails through Resend with the key above, then reports both results back to the API:
+
+* to `founder@onekami.site` from `website@onekami.site`, with the name, organization and message; Reply-To is the visitor
+* to the visitor from `contact@onekami.site`: an acknowledgement with only their name and the options they chose
+
+The name, organization and message are not stored in the database. `onekami.site` must be a verified domain in
+Resend. Without the key, messages are still stored with the error recorded, and visitors are shown `contact@onekami.site`.
+The API allows 5 messages an hour per visitor and 3 a day per email address (in memory, reset by a restart).
+
+When shipping this the first time, update the API before pushing the website: on the server `make deploy-update`
+(it runs the `0016_contact_messages` migration; `make deploy-sync` alone does not migrate), add the secret, then push.
 
 ## 10. Try it
 

@@ -9,7 +9,8 @@ const SEGMENT = /^[A-Za-z0-9_.~-]+$/;
 
 async function forward(request: NextRequest, context: { params: Promise<{ path: string[] }> }) {
   const { path } = await context.params;
-  if (!path.length || path.some((s) => !SEGMENT.test(s) || s === "." || s === "..")) {
+  // contact-messages: only /api/contact calls these gateway routes, never the browser through this proxy.
+  if (!path.length || path[0] === "contact-messages" || path.some((s) => !SEGMENT.test(s) || s === "." || s === "..")) {
     return NextResponse.json({ detail: "Not found" }, { status: 404 });
   }
   if (request.method !== "GET") {

@@ -28,6 +28,7 @@ from gateway.query_flow import QueryFlow
 from gateway.trust import needs_step_up, step_up_challenge
 from generation import GenerationService
 from identity import IdentityService
+from identity.contact import ContactMessages
 from identity.ratelimit import SlidingWindow
 from ingestion import create_ingestion
 from lmqa_auth import TokenVerifier, Unauthorized
@@ -70,6 +71,21 @@ class Rename(BaseModel):
     title: str = Field(max_length=200)
 
 
+class ContactMessage(BaseModel):
+    """The stored part of a contact-form message: the address and the two options (identity.contact)."""
+
+    email: str = Field(max_length=200)
+    product: Literal["legal", "medical", "both", "not_sure"]
+    topic: Literal["demo", "pilot", "pricing", "support", "security"]
+    visitor_key: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class ContactDelivery(BaseModel):
+    founder_email_id: str | None = Field(default=None, max_length=100)
+    autoreply_email_id: str | None = Field(default=None, max_length=100)
+    send_error: str | None = Field(default=None, max_length=1000)
+
+
 class ProfileUpdate(BaseModel):
     name: str | None = Field(default=None, max_length=200)
     job_title: str | None = Field(default=None, max_length=200)
@@ -87,6 +103,7 @@ class Services:
         self.keys = field_cipher_from_settings()
         self.identity = IdentityService(settings, self.db, self.keys)
         self.keys.set_provisioner(self.identity.ensure_keys)
+        self.contact = ContactMessages(self.db, self.keys)
         self.documents, self.ingestor = create_ingestion(settings, self.db, keys=self.keys)
         self.generation = GenerationService(settings)
         self.retrieval = create_retrieval(settings, self.db, self.keys, self.generation.reranker)
@@ -240,6 +257,18 @@ def create_app(  # noqa: C901, PLR0915 - one linear flow; splitting it is a DEV-
     @app.patch("/v1/profile")
     def update_profile(p: P, body: ProfileUpdate) -> dict[str, Any]:
         return svc.identity.update_profile(p, body.model_dump(exclude_unset=True))
+
+    # ------------------------------------------------------------------ contact form (public_site)
+    # Called by the website's server only (behind the Cloudflare Access service token); visitors are not signed in.
+    @app.post("/v1/contact-messages", status_code=201)
+    def create_contact_message(body: ContactMessage) -> dict[str, Any]:
+        return svc.contact.create(body.email, body.product, body.topic, body.visitor_key)
+
+    @app.post("/v1/contact-messages/{message_id}/delivery", status_code=204)
+    def record_contact_delivery(message_id: UUID, body: ContactDelivery) -> None:
+        svc.contact.record_delivery(
+            str(message_id), body.founder_email_id, body.autoreply_email_id, body.send_error
+        )
 
     # ------------------------------------------------------------------ onboarding (blueprint 7)
     @app.post("/v1/onboarding/organization", status_code=201)

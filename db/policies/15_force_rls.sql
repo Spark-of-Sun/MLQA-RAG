@@ -36,7 +36,7 @@ declare
         'embedding_cache', 'index_outbox', 'deletion_tombstones', 'doc_keys', 'audit_keys', 'audit_checkpoints',
         'audit_anchors', 'document_versions', 'audit_events', 'provisioning_sagas', 'notifications',
         'review_tasks', 'alerts', 'step_up_events', 'auth0_role_snapshots', 'platform_keys', 'cache_keys',
-        'audit_chains', 'audit_payloads'];
+        'audit_chains', 'audit_payloads', 'contact_messages'];
     definer_reads text[] := array[
         'users', 'organizations', 'workspaces', 'memberships', 'matters', 'matter_grants', 'matter_walls',
         'access_exceptions', 'break_glass_sessions', 'audit_events', 'audit_checkpoints', 'audit_anchors',
@@ -45,7 +45,8 @@ declare
         'users', 'organizations', 'workspaces', 'memberships', 'join_codes', 'join_attempts', 'matters',
         'matter_grants', 'matter_walls', 'access_exceptions', 'break_glass_sessions', 'governance_requests',
         'governance_approvals', 'org_keys', 'workspace_keys', 'quotas', 'workspace_usage', 'audit_keys',
-        'provisioning_sagas', 'notifications', 'review_tasks', 'alerts', 'step_up_events', 'auth0_role_snapshots'];
+        'provisioning_sagas', 'notifications', 'review_tasks', 'alerts', 'step_up_events', 'auth0_role_snapshots',
+        'contact_messages'];
 begin
     foreach tbl in array control loop
         execute format('drop policy if exists owner_definer on %I', tbl);

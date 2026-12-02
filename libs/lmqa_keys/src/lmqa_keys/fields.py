@@ -12,7 +12,8 @@ Which key seals a field follows from its purpose:
 
     document key   document.title, document.filename, chunk.text, chunk.section
     workspace key  query.question, query.standalone_question, query.result, segment.text, conversation.title
-    platform key   user.email, user.name, user.phone (users belong to no single organization)
+    platform key   user.email, user.name, user.phone (users belong to no single organization),
+                   contact_message.email (contact-form messages belong to no organization either)
 
 `FieldCipher` needs the caller's connection: key rows are read under the caller's row-level security, so a caller
 can only unwrap keys of a workspace it may see. Plaintext and key material are never logged; errors name the field
@@ -44,7 +45,8 @@ WORKSPACE_PURPOSES = frozenset(
         "conversation.title",
     }
 )
-CONTACT_PURPOSES = frozenset({"user.email", "user.name", "user.phone"})
+# contact_message.email: the address left on the website's contact form, bound to the message id.
+CONTACT_PURPOSES = frozenset({"user.email", "user.name", "user.phone", "contact_message.email"})
 
 # Called with (org_id, workspace_id) when a workspace has no content key yet; it must create one in its own
 # committed transaction (the identity service holds the grants). The cipher then retries once.

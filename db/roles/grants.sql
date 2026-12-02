@@ -114,6 +114,10 @@ begin
                       owner_linked, co_owner) on memberships to svc_identity;
         grant select on workspace_usage, principal_v to svc_identity;
         grant execute on function app_compute_scope_hash(uuid), app_bump_scope(uuid) to svc_identity;
+        -- Contact form (0016): insert a message, then record the website's delivery report once. No delete.
+        grant select, insert on contact_messages to svc_identity;
+        grant update (founder_email_id, founder_notified_at, autoreply_email_id, autoreply_sent_at, send_error,
+                      delivery_recorded_at) on contact_messages to svc_identity;
     end if;
     if exists (select 1 from pg_roles where rolname = 'svc_ingestion') then
         grant select, insert, delete on documents, chunks to svc_ingestion;

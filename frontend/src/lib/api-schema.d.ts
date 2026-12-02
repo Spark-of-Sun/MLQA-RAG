@@ -72,6 +72,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/contact-messages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Create Contact Message */
+        post: operations["create_contact_message_v1_contact_messages_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/contact-messages/{message_id}/delivery": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Record Contact Delivery */
+        post: operations["record_contact_delivery_v1_contact_messages__message_id__delivery_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/conversations": {
         parameters: {
             query?: never;
@@ -640,6 +674,35 @@ export interface components {
             /** Code */
             code: string;
         };
+        /** ContactDelivery */
+        ContactDelivery: {
+            /** Autoreply Email Id */
+            autoreply_email_id?: string | null;
+            /** Founder Email Id */
+            founder_email_id?: string | null;
+            /** Send Error */
+            send_error?: string | null;
+        };
+        /**
+         * ContactMessage
+         * @description The stored part of a contact-form message: the address and the two options (identity.contact).
+         */
+        ContactMessage: {
+            /** Email */
+            email: string;
+            /**
+             * Product
+             * @enum {string}
+             */
+            product: "legal" | "medical" | "both" | "not_sure";
+            /**
+             * Topic
+             * @enum {string}
+             */
+            topic: "demo" | "pilot" | "pricing" | "support" | "security";
+            /** Visitor Key */
+            visitor_key: string;
+        };
         /** CreateOrg */
         CreateOrg: {
             /**
@@ -886,6 +949,74 @@ export interface operations {
                         [key: string]: string;
                     };
                 };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_contact_message_v1_contact_messages_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ContactMessage"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    record_contact_delivery_v1_contact_messages__message_id__delivery_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                message_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ContactDelivery"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {

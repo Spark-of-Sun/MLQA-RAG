@@ -62,3 +62,19 @@ crash.log
 cloudflare-env.d.ts
 # tools/pack-ignored.sh output
 lmqa-ignored-*.zip
+
+# Node dependencies
+**/node_modules/
+
+
+# pnpm package store
+**/.pnpm-store/
+**/.pnpm/
+# Build/cache directories
+**/.next/
+**/out/
+**/dist/
+**/build/
+
+# Screenshots
+**/.screenshots/

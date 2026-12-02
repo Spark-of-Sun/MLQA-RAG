@@ -107,6 +107,92 @@
         "title": "CodeBody",
         "type": "object"
       },
+      "ContactDelivery": {
+        "properties": {
+          "autoreply_email_id": {
+            "anyOf": [
+              {
+                "maxLength": 100,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Autoreply Email Id"
+          },
+          "founder_email_id": {
+            "anyOf": [
+              {
+                "maxLength": 100,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Founder Email Id"
+          },
+          "send_error": {
+            "anyOf": [
+              {
+                "maxLength": 1000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Send Error"
+          }
+        },
+        "title": "ContactDelivery",
+        "type": "object"
+      },
+      "ContactMessage": {
+        "description": "The stored part of a contact-form message: the address and the two options (identity.contact).",
+        "properties": {
+          "email": {
+            "maxLength": 200,
+            "title": "Email",
+            "type": "string"
+          },
+          "product": {
+            "enum": [
+              "legal",
+              "medical",
+              "both",
+              "not_sure"
+            ],
+            "title": "Product",
+            "type": "string"
+          },
+          "topic": {
+            "enum": [
+              "demo",
+              "pilot",
+              "pricing",
+              "support",
+              "security"
+            ],
+            "title": "Topic",
+            "type": "string"
+          },
+          "visitor_key": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Visitor Key",
+            "type": "string"
+          }
+        },
+        "required": [
+          "email",
+          "product",
+          "topic",
+          "visitor_key"
+        ],
+        "title": "ContactMessage",
+        "type": "object"
+      },
       "CreateOrg": {
         "properties": {
           "kind": {
@@ -714,6 +800,89 @@
           }
         },
         "summary": "Break Glass End"
+      }
+    },
+    "/v1/contact-messages": {
+      "post": {
+        "operationId": "create_contact_message_v1_contact_messages_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ContactMessage"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Create Contact Message V1 Contact Messages Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Create Contact Message"
+      }
+    },
+    "/v1/contact-messages/{message_id}/delivery": {
+      "post": {
+        "operationId": "record_contact_delivery_v1_contact_messages__message_id__delivery_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "message_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Message Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ContactDelivery"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Record Contact Delivery"
       }
     },
     "/v1/conversations": {

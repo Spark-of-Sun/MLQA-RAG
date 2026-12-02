@@ -147,7 +147,7 @@ def _concrete(path: str) -> str:
 async def test_frozen_routes_answer_404_exactly_like_a_missing_route(flags: SetFlags) -> None:
     app = create_app(load_settings(), resume_jobs=False)
     frozen_routes = [r for r in MATRIX if r.get("feature") in FROZEN]
-    assert len(frozen_routes) == 6
+    assert len(frozen_routes) == 8  # chats 4, profiles 2, public_site 2 (contact form)
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://gw"
     ) as client:

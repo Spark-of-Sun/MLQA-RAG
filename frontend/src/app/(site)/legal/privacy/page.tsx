@@ -17,7 +17,11 @@ export default function PrivacyPage() {
       <h2>On this website</h2>
       <ul>
         <li>We do not use analytics, advertising or tracking cookies, and we load no third-party scripts.</li>
-        <li>The contact form prepares an email in your own mail app. Our server does not store what you type.</li>
+        <li>
+          When you use the contact form, we store your email address and the product and topic you chose, so we can tell
+          you when {BRAND} is ready and follow up on your request. Your name, organization and message are sent to our
+          team by email and are not stored in our database.
+        </li>
         <li>When you email us, we keep your message and address to answer you and to follow up on your request.</li>
         <li>Our servers may keep technical logs (such as the address that made a request, and when) to run and secure the service.</li>
       </ul>
@@ -34,6 +38,7 @@ export default function PrivacyPage() {
       <h2>Who else processes data</h2>
       <ul>
         <li><strong>Auth0</strong> handles sign-in.</li>
+        <li><strong>Resend</strong> sends the emails from our contact form.</li>
         <li><strong>Google</strong> receives document text to make it searchable.</li>
         <li><strong>The configured AI model provider</strong> receives the passages behind each question to draft the answer.</li>
       </ul>
