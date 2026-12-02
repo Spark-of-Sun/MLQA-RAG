@@ -34,11 +34,26 @@ async function reportDelivery(id: string, report: Record<string, string | null>)
   }
 }
 
-export async function POST(request: NextRequest): Promise<NextResponse> {
-  // CSRF: only our own contact page may post here.
+/**
+ * CSRF: only our own contact page may post here. The site sends `Referrer-Policy: no-referrer`, so a browser posts the
+ * form with `Origin: null`; `Sec-Fetch-Site` (set by the browser, not by the page) is the check then. A real Origin is
+ * compared with the host. Anything unparseable is refused, never an error.
+ */
+function fromOurPage(request: NextRequest): boolean {
+  const site = request.headers.get("sec-fetch-site");
+  if (site) return site === "same-origin";
   const origin = request.headers.get("origin");
   const host = request.headers.get("host");
-  if (!origin || !host || new URL(origin).host !== host) {
+  if (!origin || origin === "null" || !host) return false;
+  try {
+    return new URL(origin).host === host;
+  } catch {
+    return false;
+  }
+}
+
+export async function POST(request: NextRequest): Promise<NextResponse> {
+  if (!fromOurPage(request)) {
     return NextResponse.json({ detail: "Cross-site request refused" }, { status: 403 });
   }
   if (Number(request.headers.get("content-length") ?? 0) > MAX_BODY) return back(request, "invalid");

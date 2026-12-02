@@ -26,10 +26,15 @@ function body(calls: Call[], i: number): Record<string, unknown> {
   return calls[i]?.body ?? {};
 }
 
-function request(fields: Record<string, string> = FIELDS, origin = "https://onekami.site"): NextRequest {
+function request(
+  fields: Record<string, string> = FIELDS,
+  origin = "https://onekami.site",
+  extra: Record<string, string> = {},
+): NextRequest {
   return new NextRequest("https://onekami.site/api/contact", {
     method: "POST",
     headers: {
+      ...extra,
       origin,
       host: "onekami.site",
       "cf-connecting-ip": "203.0.113.7",
@@ -99,6 +104,23 @@ describe("POST /api/contact", () => {
   it("refuses a cross-site post without storing anything", async () => {
     const calls = stubFetch();
     expect((await POST(request(FIELDS, "https://evil.example"))).status).toBe(403);
+    expect(calls).toEqual([]);
+  });
+
+  it("accepts the browser's own form post, which carries Origin: null under no-referrer", async () => {
+    stubFetch();
+    const response = await POST(request(FIELDS, "null", { "sec-fetch-site": "same-origin" }));
+    expect(location(response)).toBe("?sent=1");
+  });
+
+  it.each([
+    ["null", { "sec-fetch-site": "cross-site" }],
+    ["null", {}],
+    ["not a url", {}],
+    ["https://onekami.site", { "sec-fetch-site": "cross-site" }],
+  ])("refuses origin %j with %j, never with an error", async (origin, extra) => {
+    const calls = stubFetch();
+    expect((await POST(request(FIELDS, origin, extra))).status).toBe(403);
     expect(calls).toEqual([]);
   });
 
